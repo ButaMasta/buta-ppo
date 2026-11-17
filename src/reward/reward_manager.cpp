@@ -60,9 +60,7 @@ std::vector<std::string> validate_reward_entries(const std::vector<RewardEntry>&
 
 void RewardManager::set_rewards(const std::vector<RewardEntry>& rewards) {
     rewards_ = rewards;
-    // New entries, so any recording metrics asked for is dropped; they ask again (`MetricManager::bind_rewards`).
-    tracked_slot_.clear();
-    tick_values_.values.clear();
+    clear_tick_values();
     for (const RewardEntry& entry : rewards_) {
         telemetry_breakdown_[entry.name] = RewardAccumulation{};
     }
@@ -189,16 +187,17 @@ void RewardManager::apply_options(const RewardEntry& entry, const float* raw, fl
         const float opp_team_size = static_cast<float>(team_sizes_[opp_team]);
         float value = raw[a];
 
-        // self_share: keep that fraction of the agent's own reward, and receive an even split of what its teammates gave up.
+        // self_share: keep that fraction of the agent's own reward, and receive an even split of what its teammates
+        // gave up.
         if (team_sizes_[team] > 1) {
             const float teammates_mean = (team_totals[team] - raw[a]) / (team_size - 1.0f);
             value = options.self_share * raw[a] + (1.0f - options.self_share) * teammates_mean;
         }
 
-        // opp_scale: subtract the opponent team's reward.
+        // opp_scale: subtract the opponents' reward. A per-agent reward subtracts the opponent team's total split
+        // across this team, so the two teams' totals cancel. A team reward subtracts the opponents' shared value, so a
+        // goal is +1 for each scorer and -1 for each conceder at any team sizes.
         if (team_sizes_[opp_team] > 0) {
-            // A per-agent reward subtracts the opponent team's total split across this team, so the team totals cancel.
-            // A team reward gives every opponent the same value, so that value is subtracted instead of their total.
             const float opp_reward = entry.function->is_team_reward()
                 ? team_totals[opp_team] / opp_team_size
                 : team_totals[opp_team] / team_size;

@@ -6,29 +6,29 @@
 
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
-#include <vector>
-#include <memory>
 #include <utility>
+#include <vector>
 
-// Forward declaration.
 namespace buta_ppo::env { struct AgentMeta; }
 
 namespace buta_ppo::reward {
 
 /**
- * @brief Abstract class for defining environment rewards.
+ * @brief A reward computed for every agent each physics tick.
+ *
+ * Each env holds one instance shared by all of its agents, so per-agent state must be indexed by `agent.car_id`.
  */
 class RewardFunction {
 public:
     virtual ~RewardFunction() = default;
 
     /**
-     * @brief Resets any internal state of the reward function after an environment reset.
-     *
-     * @param initial_state The starting state of the environment.
+     * @brief Called at the start of every episode, before its first tick. Override to clear state kept between ticks.
      */
     virtual void reset(const ffi::ArenaState& /*initial_state*/) {}
 
@@ -49,10 +49,10 @@ public:
     /**
      * @brief Computes the reward value for a specific agent at the current sim tick.
      *
-     * @param agent The agent recieving the reward.
+     * @param agent The agent receiving the reward.
      * @param current_state The current tick state.
      * @param previous_state The previous tick state.
-     * @return The scalar -1.0f to 1.0f to multiply the weight of the reward by.
+     * @return The scalar, typically -1.0f to 1.0f, to multiply the weight of the reward by.
      */
     virtual float get_reward(
         const env::AgentMeta& agent,
@@ -78,10 +78,10 @@ public:
     /**
      * @brief Computes the reward value for a team at the current sim tick.
      *
-     * @param team The team recieving the reward.
+     * @param team The team receiving the reward.
      * @param current_state The current tick state.
      * @param previous_state The previous tick state.
-     * @return The scalar -1.0f to 1.0f to multiply the weight of the reward by.
+     * @return The scalar, typically -1.0f to 1.0f, to multiply the weight of the reward by.
      */
     virtual float get_team_reward(
         ffi::Team team,
@@ -89,9 +89,6 @@ public:
         const ffi::ArenaState& previous_state
     ) = 0;
 
-    /**
-     * @brief Forwards to `get_team_reward` with the agent's team.
-     */
     float get_reward(
         const env::AgentMeta& agent,
         const ffi::ArenaState& current_state,
@@ -108,7 +105,7 @@ struct RewardOptions {
     // Fraction of an agent's own reward it keeps, in [0, 1]. The rest is split evenly among its teammates.
     // Has no effect for agents without teammates.
     float self_share = 1.0f;
-    // How much of the opponent team's reward is subtracted from this team's, >= 0. 1 makes the reward zero-sum.
+    // How much of the opponent team's reward is subtracted, >= 0. At 1 the two teams' rewards cancel out.
     float opp_scale = 0.0f;
 
     [[nodiscard]] bool is_default() const {
@@ -152,18 +149,15 @@ struct RewardEntry {
     bool has_empty_team
 );
 
-/**
- * @brief This tick's values of the reward entries that metrics read (`MetricFunction::reward_inputs`), by car id: what
- * each entry's function returned, before its weight and `RewardOptions`. Only entries a metric asked for are recorded.
- */
+// This tick's unweighted value for each reward a metric reads, indexed by `car_id`.
 struct RewardTickValues {
-    static constexpr size_t MAX_CARS = 8;
+    static constexpr size_t MAX_CARS = std::extent_v<decltype(ffi::ArenaState::cars)>;
     // One row per recorded entry, in the order `RewardManager::track_tick_values` handed out their slots.
     std::vector<std::array<float, MAX_CARS>> values;
 };
 
 /**
- * @brief Manages the set of rewards for the following actions: computing, weighting, transforming, and accumulating telemetry.
+ * @brief Computes, weights and transforms an env's rewards, and accumulates their telemetry.
  *
  * Each step is `begin_step`, then `accumulate_tick` once per sim tick, then `end_step`.
  */
@@ -178,112 +172,59 @@ private:
     std::vector<size_t> agent_teams_;
     std::array<size_t, 2> team_sizes_{};
 
-    // Per-step values indexed by `[entry * num_agents_ + agent]`. Kept as members so they can be inspected after `end_step`.
+    // Per-step values indexed by `[entry * num_agents_ + agent]`. Kept as members to avoid allocating each step.
     std::vector<float> step_raw_;
     std::vector<float> step_received_;
 
     // Values recorded for metrics. `tracked_slot_[entry]` is the entry's row in `tick_values_`, or -1 when no metric
-    // reads it; empty until a metric asks, so nothing is recorded otherwise.
+    // reads it. This is empty until a metric asks, so nothing is recorded otherwise.
     std::vector<int> tracked_slot_;
     RewardTickValues tick_values_;
 
-    /**
-     * @brief Accumulates a team reward's weighted values for this tick, calling it once per team that has agents.
-     */
+    // Calls the reward once per team that has agents.
     void accumulate_team_reward(TeamRewardFunction& function, float weight, float* raw, int slot,
                                 const std::vector<env::AgentMeta>& agents, const ffi::ArenaState& current_state);
 
-    /**
-     * @brief Accumulates a per-agent reward's weighted values for this tick, calling it once per agent.
-     */
+    // Calls the reward once per agent.
     void accumulate_agent_reward(RewardFunction& function, float weight, float* raw, int slot,
                                  const std::vector<env::AgentMeta>& agents, const ffi::ArenaState& current_state);
 
-    /**
-     * @brief Applies a reward's `RewardOptions` to its step values for every agent.
-     *
-     * @param entry The reward the values belong to.
-     * @param raw Every agent's weighted value for the step, before the options.
-     * @param received Every agent's value after the options, written to.
-     */
+    // Applies a reward's `RewardOptions` to its step values for every agent.
     void apply_options(const RewardEntry& entry, const float* raw, float* received) const;
 
 public:
-    RewardManager() = default;
-
-    /**
-     * @brief Set the rewards for this manager based on a vector of desired rewards.
-     * Also initializes its telemetry entry.
-     *
-     * @param rewards The desired rewards, these are deep copied.
-     */
+    // Deep-copies the entries and resets their telemetry.
     void set_rewards(const std::vector<RewardEntry>& rewards);
 
-    /**
-     * @brief Starts recording the named entry's value for every agent each tick, for a metric to read
-     * (`MetricFunction::reward_inputs`). Asking again for the same entry returns the same slot.
-     *
-     * @param name The reward entry's name.
-     * @return The entry's row in `tick_values()`, or -1 when no entry has that name.
-     */
+    // Starts recording a reward's value each tick for a metric. Returns its row in `tick_values()`, or -1 if no
+    // reward has that name.
     int track_tick_values(const std::string& name);
 
-    /**
-     * @brief Stops recording every entry, as before any `track_tick_values`.
-     */
     void clear_tick_values() {
         tracked_slot_.clear();
         tick_values_.values.clear();
     }
 
-    /**
-     * @brief This tick's recorded values, filled by `accumulate_tick`.
-     */
     [[nodiscard]] const RewardTickValues& tick_values() const { return tick_values_; }
 
-    /**
-     * @brief Resets all reward trackers with a new state at the start of a new episode, and binds the agent layout.
-     *
-     * @param agents All agents in the environment.
-     * @param initial_state The initial arena state to reset to.
-     */
+    // Starts an episode: resets every reward and the previous state. Also records the agent layout.
     void reset(const std::vector<env::AgentMeta>& agents, const ffi::ArenaState& initial_state);
 
-    /**
-     * @brief Clears the per-step values. Called before the first tick of a step.
-     */
+    // Clears the per-step values.
     void begin_step();
 
-    /**
-     * @brief Calls `pre_tick` on every reward, adds every agent's weighted reward for this tick to the step's values,
-     * and updates the previous state.
-     *
-     * @param agents All agents in the environment.
-     * @param current_state The current arena state.
-     */
+    // Calls `pre_tick` on every reward, adds every agent's weighted reward for this tick to the step's values, and
+    // updates the previous state.
     void accumulate_tick(const std::vector<env::AgentMeta>& agents, const ffi::ArenaState& current_state);
 
-    /**
-     * @brief Applies each reward's `RewardOptions` to the step's values, adds the results to the agents' rewards,
-     * and accumulates telemetry. Called after the last tick of a step.
-     *
-     * @param rewards Every agent's reward for the step, added to.
-     * @param untracked_team The team left out of the telemetry, for agents that aren't trained on.
-     */
+    // Applies each reward's `RewardOptions` to the step's values, adds the results to the agents' rewards, and
+    // accumulates telemetry, leaving out `untracked_team` (the PFSP opponents).
     void end_step(std::vector<float>& rewards, std::optional<ffi::Team> untracked_team = std::nullopt);
 
-    /**
-     * @brief Updates the internal telemetry map with new values.
-     */
+    // Publishes the totals accumulated since the last call and begins new ones.
     void update_telemetry();
 
-    /**
-     * @brief Fetches the telemetry pointer.
-     *
-     * NOTE: Only call AFTER `update_telemetry`.
-     *
-     * @return const std::unordered_map<std::string, RewardAccumulation>& - The telemetry pointer.
-     */
+    // Totals as of the last `update_telemetry()`.
     [[nodiscard]] const std::unordered_map<std::string, RewardAccumulation>& get_telemetry() const {
         return telemetry_breakdown_;
     }
