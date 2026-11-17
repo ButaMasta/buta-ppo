@@ -2,6 +2,7 @@
 #pragma once
 
 #include "buta_ppo/ffi.h"
+#include "util/clone_ptr.hpp"
 
 #include <vector>
 #include <random>
@@ -42,22 +43,11 @@ public:
  * @brief Allows for a user friendly way to define a state setter with a desired weight to appear.
  */
 struct StateSetterDistribution {
-    std::unique_ptr<StateSetter> setter;
+    util::ClonePtr<StateSetter> setter;
     float weight = 1.0f;
 
     StateSetterDistribution(std::unique_ptr<StateSetter> s, float w)
         : setter(std::move(s)), weight(w) {}
-
-    StateSetterDistribution(const StateSetterDistribution& other)
-        : setter(other.setter->clone()), weight(other.weight) {}
-        
-    StateSetterDistribution& operator=(const StateSetterDistribution& other) {
-        if (this != &other) {
-            setter = other.setter->clone();
-            weight = other.weight;
-        }
-        return *this;
-    }
 };
 
 } // namespace buta_ppo::state

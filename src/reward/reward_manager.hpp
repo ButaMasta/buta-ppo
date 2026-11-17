@@ -2,6 +2,7 @@
 #pragma once
 
 #include "buta_ppo/ffi.h"
+#include "util/clone_ptr.hpp"
 
 #include <array>
 #include <cstddef>
@@ -127,28 +128,13 @@ struct RewardAccumulation {
 
 struct RewardEntry {
     std::string name;
-    std::unique_ptr<RewardFunction> function;
+    util::ClonePtr<RewardFunction> function;
     float weight;
     RewardOptions options;
     RewardAccumulation accumulate;
 
     RewardEntry(std::string n, std::unique_ptr<RewardFunction> f, float w, RewardOptions o = {})
         : name(std::move(n)), function(std::move(f)), weight(w), options(o) {}
-
-    RewardEntry(const RewardEntry& other)
-        : name(other.name), function(other.function->clone()),
-          weight(other.weight), options(other.options), accumulate(other.accumulate) {}
-
-    RewardEntry& operator=(const RewardEntry& other) {
-        if (this != &other) {
-            name = other.name;
-            function = other.function->clone();
-            weight = other.weight;
-            options = other.options;
-            accumulate = other.accumulate;
-        }
-        return *this;
-    }
 };
 
 /**

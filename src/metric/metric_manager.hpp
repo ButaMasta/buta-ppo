@@ -2,6 +2,7 @@
 #pragma once
 
 #include "buta_ppo/ffi.h"
+#include "util/clone_ptr.hpp"
 
 #include <cstddef>
 #include <optional>
@@ -96,26 +97,12 @@ struct MetricOptions {
 
 struct MetricEntry {
     std::string name;
-    std::unique_ptr<MetricFunction> function;
+    util::ClonePtr<MetricFunction> function;
     MetricOptions options;
     MetricAccumulation accumulate;
 
     MetricEntry(std::string n, std::unique_ptr<MetricFunction> f, MetricOptions o = {})
         : name(std::move(n)), function(std::move(f)), options(std::move(o)) {}
-    
-    MetricEntry(const MetricEntry& other)
-        : name(other.name), function(other.function->clone()), options(other.options),
-          accumulate(other.accumulate) {}
-    
-    MetricEntry& operator=(const MetricEntry& other) {
-        if (this != &other) {
-            name = other.name;
-            function = other.function->clone();
-            options = other.options;
-            accumulate = other.accumulate;
-        }
-        return *this;
-    }
 };
 
 /**
