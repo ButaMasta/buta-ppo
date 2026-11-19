@@ -66,7 +66,7 @@ public:
     [[nodiscard]] virtual std::unique_ptr<MetricFunction> clone() const = 0;
 };
 
-struct MetricAccumulation {
+struct MetricTotals {
     double value = 0.0f;
     uint64_t count = 0;
 };
@@ -99,7 +99,7 @@ struct MetricEntry {
     std::string name;
     util::ClonePtr<MetricFunction> function;
     MetricOptions options;
-    MetricAccumulation accumulate;
+    MetricTotals pending;
 
     MetricEntry(std::string n, std::unique_ptr<MetricFunction> f, MetricOptions o = {})
         : name(std::move(n)), function(std::move(f)), options(std::move(o)) {}
@@ -135,7 +135,7 @@ private:
     // Indices of the entries this env computes (`select`); all of them until then.
     std::vector<size_t> active_;
     ffi::ArenaState previous_state_;
-    std::unordered_map<std::string, MetricAccumulation> telemetry_breakdown_;
+    std::unordered_map<std::string, MetricTotals> telemetry_breakdown_;
 
 public:
     MetricManager() = default;
@@ -209,9 +209,9 @@ public:
      *
      * NOTE: Only call AFTER `update_telemetry`.
      * 
-     * @return const std::unordered_map<std::string, MetricAccumulation>& - The telemetry pointer. 
+     * @return const std::unordered_map<std::string, MetricTotals>& - The telemetry pointer. 
      */
-    [[nodiscard]] const std::unordered_map<std::string, MetricAccumulation>& get_telemetry() const {
+    [[nodiscard]] const std::unordered_map<std::string, MetricTotals>& get_telemetry() const {
         return telemetry_breakdown_;
     }
 };

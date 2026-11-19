@@ -888,26 +888,26 @@ void PPORunner::write_log_window() {
     // Components are the raw values, before the reward options. Magnitudes are the absolute values the agents received.
     double total_raw = 0.0;
     double total_magnitude = 0.0;
-    for (const auto& [name, accumulation] : vec_env_->get_reward_breakdown()) {
-        total_raw += accumulation.raw;
-        total_magnitude += accumulation.magnitude;
-        log_scalar("Reward_Components/" + name, global_step_, static_cast<float>(accumulation.raw / steps));
-        log_scalar("Reward_Magnitude/" + name, global_step_, static_cast<float>(accumulation.magnitude / steps));
+    for (const auto& [name, totals] : vec_env_->get_reward_breakdown()) {
+        total_raw += totals.raw;
+        total_magnitude += totals.magnitude;
+        log_scalar("Reward_Components/" + name, global_step_, static_cast<float>(totals.raw / steps));
+        log_scalar("Reward_Magnitude/" + name, global_step_, static_cast<float>(totals.magnitude / steps));
     }
     log_scalar("Reward/Mean_Step", global_step_, static_cast<float>(total_raw / steps));
     log_scalar("Reward/Mean_Abs_Step", global_step_, static_cast<float>(total_magnitude / steps));
 
     // Each reward's fraction of the total magnitude, which sums to 1. Skipped when no reward was received.
     if (total_magnitude > 0.0) {
-        for (const auto& [name, accumulation] : vec_env_->get_reward_breakdown()) {
-            log_scalar("Reward_Share/" + name, global_step_, static_cast<float>(accumulation.magnitude / total_magnitude));
+        for (const auto& [name, totals] : vec_env_->get_reward_breakdown()) {
+            log_scalar("Reward_Share/" + name, global_step_, static_cast<float>(totals.magnitude / total_magnitude));
         }
     }
 
     // Custom Metrics.
-    for (const auto& [name, accumulation] : vec_env_->get_metric_breakdown()) {
-        if (accumulation.count == 0) continue;
-        log_scalar("Metrics/" + name, global_step_, static_cast<float>(accumulation.value / accumulation.count));
+    for (const auto& [name, totals] : vec_env_->get_metric_breakdown()) {
+        if (totals.count == 0) continue;
+        log_scalar("Metrics/" + name, global_step_, static_cast<float>(totals.value / totals.count));
     }
 
     log_scalar("Episode/Goals", global_step_, static_cast<float>(window.goals));

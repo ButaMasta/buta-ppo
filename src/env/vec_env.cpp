@@ -454,14 +454,14 @@ void VecEnv::update_telemetry_breakdowns() {
     }
 
     // Rewards reset.
-    for (auto& [name, accumulation] : aggregate_reward_breakdown_) {
-        accumulation = reward::RewardAccumulation{};
+    for (auto& [name, totals] : aggregate_reward_breakdown_) {
+        totals = reward::RewardTotals{};
     }
 
     // Metrics reset.
-    for (auto& [name, accumulation] : aggregate_metric_breakdown_) {
-        accumulation.value = 0.0;
-        accumulation.count = 0;
+    for (auto& [name, totals] : aggregate_metric_breakdown_) {
+        totals.value = 0.0;
+        totals.count = 0;
     }
 
     // Update for both in one pass.
@@ -471,16 +471,16 @@ void VecEnv::update_telemetry_breakdowns() {
         const auto& env_reward_breakdown = env->get_reward_telemetry();
         const auto& env_metric_breakdown = env->get_metric_telemetry();
 
-        for (const auto& [name, accumulation] : env_reward_breakdown) {
+        for (const auto& [name, totals] : env_reward_breakdown) {
             auto& aggregate_ref = aggregate_reward_breakdown_[name];
-            aggregate_ref.raw += accumulation.raw;
-            aggregate_ref.magnitude += accumulation.magnitude;
+            aggregate_ref.raw += totals.raw;
+            aggregate_ref.magnitude += totals.magnitude;
         }
 
-        for (const auto& [name, accumulation] : env_metric_breakdown) {
+        for (const auto& [name, totals] : env_metric_breakdown) {
             auto& aggregate_ref = aggregate_metric_breakdown_[name];
-            aggregate_ref.value += accumulation.value;
-            aggregate_ref.count += accumulation.count;
+            aggregate_ref.value += totals.value;
+            aggregate_ref.count += totals.count;
         }
     }
 }

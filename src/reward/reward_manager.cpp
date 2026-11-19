@@ -62,7 +62,7 @@ void RewardManager::set_rewards(const std::vector<RewardEntry>& rewards) {
     rewards_ = rewards;
     clear_tick_values();
     for (const RewardEntry& entry : rewards_) {
-        telemetry_breakdown_[entry.name] = RewardAccumulation{};
+        telemetry_breakdown_[entry.name] = RewardTotals{};
     }
 }
 
@@ -161,8 +161,8 @@ void RewardManager::end_step(std::vector<float>& rewards, std::optional<ffi::Tea
 
             const bool tracked = static_cast<ffi::Team>(agent_teams_[a]) != untracked_team;
             if (tracked) {
-                entry.accumulate.raw += raw[a];
-                entry.accumulate.magnitude += std::abs(received[a]);
+                entry.pending.raw += raw[a];
+                entry.pending.magnitude += std::abs(received[a]);
             }
         }
     }
@@ -210,8 +210,8 @@ void RewardManager::apply_options(const RewardEntry& entry, const float* raw, fl
 
 void RewardManager::update_telemetry() {
     for (auto& entry : rewards_) {
-        telemetry_breakdown_[entry.name] = entry.accumulate;
-        entry.accumulate = RewardAccumulation{};
+        telemetry_breakdown_[entry.name] = entry.pending;
+        entry.pending = RewardTotals{};
     }
 }
 

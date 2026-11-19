@@ -132,8 +132,8 @@ private:
     std::vector<EnvCostCounts> env_cost_counts_; // Only steps and step time, the env counts the rest.
 
     std::vector<std::unique_ptr<RocketSimEnv>> envs_;
-    std::unordered_map<std::string, reward::RewardAccumulation> aggregate_reward_breakdown_;
-    std::unordered_map<std::string, metric::MetricAccumulation> aggregate_metric_breakdown_;
+    std::unordered_map<std::string, reward::RewardTotals> aggregate_reward_breakdown_;
+    std::unordered_map<std::string, metric::MetricTotals> aggregate_metric_breakdown_;
 
     torch::Tensor batched_obs_;
     torch::Tensor batched_action_masks_;
@@ -286,8 +286,8 @@ public:
      */
     [[nodiscard]] EpisodeCounts collect_episode_counts();
 
-    [[nodiscard]] const std::unordered_map<std::string, reward::RewardAccumulation>& get_reward_breakdown() const { return aggregate_reward_breakdown_; };
-    [[nodiscard]] const std::unordered_map<std::string, metric::MetricAccumulation>& get_metric_breakdown() const { return aggregate_metric_breakdown_; };
+    [[nodiscard]] const std::unordered_map<std::string, reward::RewardTotals>& get_reward_breakdown() const { return aggregate_reward_breakdown_; };
+    [[nodiscard]] const std::unordered_map<std::string, metric::MetricTotals>& get_metric_breakdown() const { return aggregate_metric_breakdown_; };
     [[nodiscard]] const std::vector<EnvGroup>& get_groups() const { return groups_; };
     // Every agent's row, which is the row count of the batched buffers and the batched actions.
     [[nodiscard]] size_t get_total_agents() const { return total_agents_; };

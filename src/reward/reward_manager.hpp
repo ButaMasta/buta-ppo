@@ -116,7 +116,7 @@ struct RewardOptions {
 /**
  * @brief Telemetry accumulated for a reward over learner agent steps.
  */
-struct RewardAccumulation {
+struct RewardTotals {
     // Sum of the weighted values before the `RewardOptions` transforms.
     double raw = 0.0;
     // Sum of the absolute per-step values the agents received, after the transforms.
@@ -128,7 +128,7 @@ struct RewardEntry {
     util::ClonePtr<RewardFunction> function;
     float weight;
     RewardOptions options;
-    RewardAccumulation accumulate;
+    RewardTotals pending;
 
     RewardEntry(std::string n, std::unique_ptr<RewardFunction> f, float w, RewardOptions o = {})
         : name(std::move(n)), function(std::move(f)), weight(w), options(o) {}
@@ -165,7 +165,7 @@ class RewardManager {
 private:
     std::vector<RewardEntry> rewards_;
     ffi::ArenaState previous_state_;
-    std::unordered_map<std::string, RewardAccumulation> telemetry_breakdown_;
+    std::unordered_map<std::string, RewardTotals> telemetry_breakdown_;
 
     // Agent layout, bound on reset. Teams are indexed by their `ffi::Team` value.
     size_t num_agents_ = 0;
@@ -225,7 +225,7 @@ public:
     void update_telemetry();
 
     // Totals as of the last `update_telemetry()`.
-    [[nodiscard]] const std::unordered_map<std::string, RewardAccumulation>& get_telemetry() const {
+    [[nodiscard]] const std::unordered_map<std::string, RewardTotals>& get_telemetry() const {
         return telemetry_breakdown_;
     }
 };

@@ -71,7 +71,7 @@ void MetricManager::set_metrics(const std::vector<MetricEntry> &metrics) {
     active_.resize(metrics_.size());
     for (size_t i = 0; i < active_.size(); i++) active_[i] = i;
     for (const MetricEntry& entry : metrics) {
-        telemetry_breakdown_[entry.name] = MetricAccumulation{};
+        telemetry_breakdown_[entry.name] = MetricTotals{};
     }
 }
 
@@ -88,8 +88,8 @@ void MetricManager::calculate_metrics(const env::AgentMeta &agent, const ffi::Ar
         if (!entry.function->reward_slots_.empty()) entry.function->reward_values_ = reward_values;
         std::optional<double> metric = entry.function->get_metric(agent, current_state, previous_state_);
         if (metric.has_value()) {
-            entry.accumulate.value += metric.value();
-            entry.accumulate.count += 1;
+            entry.pending.value += metric.value();
+            entry.pending.count += 1;
         }
     }
 }
@@ -100,9 +100,9 @@ void MetricManager::update_previous_state(const ffi::ArenaState &arena_state) {
 
 void MetricManager::update_telemetry() {
     for ( MetricEntry& entry : metrics_) {
-        telemetry_breakdown_[entry.name] = entry.accumulate;
-        entry.accumulate.count = 0;
-        entry.accumulate.value = 0.0;
+        telemetry_breakdown_[entry.name] = entry.pending;
+        entry.pending.count = 0;
+        entry.pending.value = 0.0;
     }
 }
 
