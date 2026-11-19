@@ -19,7 +19,7 @@ public:
         return 0.0f;
     }
 
-    [[nodiscard]] virtual std::unique_ptr<RewardFunction> clone() const override {
+    [[nodiscard]] std::unique_ptr<RewardFunction> clone() const override {
         return std::make_unique<TouchBallReward>(*this);
     }
 };

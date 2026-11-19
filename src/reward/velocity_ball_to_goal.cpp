@@ -46,7 +46,7 @@ public:
         return dot_product / BALL_MAX_SPEED;
     }
 
-    [[nodiscard]] virtual std::unique_ptr<RewardFunction> clone() const override {
+    [[nodiscard]] std::unique_ptr<RewardFunction> clone() const override {
         return std::make_unique<VelocityBallToGoalReward>(*this);
     }
 };

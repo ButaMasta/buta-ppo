@@ -20,7 +20,7 @@ public:
         return team == scoring_team ? 1.0f : 0.0f;
     }
 
-    [[nodiscard]] virtual std::unique_ptr<RewardFunction> clone() const override {
+    [[nodiscard]] std::unique_ptr<RewardFunction> clone() const override {
         return std::make_unique<GoalReward>(*this);
     }
 };
