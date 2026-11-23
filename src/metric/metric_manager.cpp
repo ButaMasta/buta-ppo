@@ -46,6 +46,15 @@ std::vector<std::string> validate_metric_entries(const std::vector<MetricEntry>&
     return warnings;
 }
 
+void MetricManager::set_metrics(const std::vector<MetricEntry> &metrics) {
+    metrics_ = metrics;
+    active_.resize(metrics_.size());
+    for (size_t i = 0; i < active_.size(); i++) active_[i] = i;
+    for (const MetricEntry& entry : metrics) {
+        telemetry_breakdown_[entry.name] = MetricTotals{};
+    }
+}
+
 void MetricManager::select(size_t blue, size_t orange, size_t rank, size_t group_size, float default_share) {
     active_.clear();
     for (size_t i = 0; i < metrics_.size(); i++) {
@@ -66,21 +75,12 @@ void MetricManager::bind_rewards(reward::RewardManager& rewards) {
     }
 }
 
-void MetricManager::set_metrics(const std::vector<MetricEntry> &metrics) {
-    metrics_ = metrics;
-    active_.resize(metrics_.size());
-    for (size_t i = 0; i < active_.size(); i++) active_[i] = i;
-    for (const MetricEntry& entry : metrics) {
-        telemetry_breakdown_[entry.name] = MetricTotals{};
-    }
-}
-
-void MetricManager::reset(const ffi::ArenaState &initial_state) {
+void MetricManager::reset(const ffi::ArenaState& initial_state) {
     previous_state_ = initial_state;
 }
 
-void MetricManager::calculate_metrics(const env::AgentMeta &agent, const ffi::ArenaState &current_state, bool track_telemetry,
-                                      const reward::RewardTickValues* reward_values) {
+void MetricManager::calculate_metrics(const env::AgentMeta& agent, const ffi::ArenaState& current_state, 
+                                      bool track_telemetry, const reward::RewardTickValues* reward_values) {
     if (!track_telemetry) return;
     for (const size_t i : active_) {
         MetricEntry& entry = metrics_[i];
@@ -99,10 +99,9 @@ void MetricManager::update_previous_state(const ffi::ArenaState &arena_state) {
 }
 
 void MetricManager::update_telemetry() {
-    for ( MetricEntry& entry : metrics_) {
+    for (MetricEntry& entry : metrics_) {
         telemetry_breakdown_[entry.name] = entry.pending;
-        entry.pending.count = 0;
-        entry.pending.value = 0.0;
+        entry.pending = MetricTotals{};
     }
 }
 

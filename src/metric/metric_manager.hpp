@@ -13,14 +13,15 @@
 #include <utility>
 #include <cstdint>
 
-// Forward declarations.
 namespace buta_ppo::env { struct AgentMeta; }
 namespace buta_ppo::reward { struct RewardTickValues; class RewardManager; }
 
 namespace buta_ppo::metric {
 
 /**
- * @brief Abstract class for defining environment metrics.
+ * @brief A value measured for every learner agent each physics tick and logged as its average, `Metrics/<name>`.
+ *
+ * `get_metric` is `const`, so a metric keeps no state between ticks. Compare against `previous_state` instead.
  */
 class MetricFunction {
     friend class MetricManager;
@@ -51,10 +52,10 @@ public:
     /**
      * @brief Computes the metric value for a specific agent at the current sim tick.
      * 
-     * @param agent The agent to consider the metric for.
+     * @param agent The agent receiving the metric evaluation.
      * @param current_state The current tick state.
      * @param previous_state The previous tick state.
-     * @return An optional that either contains nothing and conveys this tick should be ignored or a metric value.
+     * @return The tick's value, or nothing to leave this tick out of the average.
      */
     virtual std::optional<double> get_metric(
         const env::AgentMeta& agent, 
@@ -62,12 +63,14 @@ public:
         const ffi::ArenaState& previous_state
     ) const = 0;
 
-
     [[nodiscard]] virtual std::unique_ptr<MetricFunction> clone() const = 0;
 };
 
+// Telemetry accumulated for a metric over learner agent ticks.
 struct MetricTotals {
-    double value = 0.0f;
+    // Sum of the values returned.
+    double value = 0.0;
+    // Ticks that returned a value.
     uint64_t count = 0;
 };
 
@@ -105,10 +108,8 @@ struct MetricEntry {
         : name(std::move(n)), function(std::move(f)), options(std::move(o)) {}
 };
 
-/**
- * @brief Whether the env at `rank` among the `group_size` envs of its layout computes an entry measured in a `share`
- * of them: max(1, round(share x group_size)) envs, spread evenly over the ranks.
- */
+// Whether the env at `rank` among the `group_size` envs of its layout computes an entry measured in a `share` of 
+// them: max(1, round(share x group_size)) envs, spread evenly over the ranks.
 [[nodiscard]] bool metric_env_sampled(size_t rank, size_t group_size, float share);
 
 /**
@@ -126,9 +127,9 @@ struct MetricEntry {
     const std::vector<std::pair<size_t, size_t>>& layouts
 );
 
-/**
- * @brief Manages the set of metrics for computing and accumulating telemetry.
- */
+// Computes an env's metrics for learner agents and accumulates their telemetry.
+// The class methods are called in the order of: `set_metrics` -> `select` -> `bind_rewards` at setup, `reset` each 
+// episode, then each tick `calculate_metrics` per agent and `update_previous_state`.
 class MetricManager {
 private:
     std::vector<MetricEntry> metrics_;
@@ -140,77 +141,31 @@ private:
 public:
     MetricManager() = default;
 
-    /**
-     * @brief Set the metrics for this manager based on a vector of desired metrics. 
-     * Also initializes its telemetry entry.
-     * 
-     * @param metrics The desired metrics, these are deep copied.
-     */
+    // Deep-copies the entries and resets their telemetry. Every entry is active until `select()`.
     void set_metrics(const std::vector<MetricEntry>& metrics);
 
-    /**
-     * @brief Picks the entries this env computes from their `MetricOptions`: those whose layouts include this env's
-     * and that sample this env (`metric_env_sampled`). The others are never called here; they keep their telemetry
-     * entry with no measured ticks. Call `bind_rewards` again afterwards.
-     *
-     * @param blue Players on blue in this env.
-     * @param orange Players on orange in this env.
-     * @param rank This env's index among the envs of its layout.
-     * @param group_size The number of envs of its layout.
-     * @param default_share The share for entries without their own `env_share`.
-     */
+    // Keeps the entries this env computes: those whose layouts include `blue` v `orange` and whose share samples this 
+    // env, the `rank`-th of the `group_size` envs of its layout. The rest keep their telemetry entry with no ticks. 
+    // Call `bind_rewards()` afterwards.  
     void select(size_t blue, size_t orange, size_t rank, size_t group_size, float default_share);
 
-    /**
-     * @brief How many entries this env computes.
-     */
     [[nodiscard]] size_t active_count() const { return active_.size(); }
 
-    /**
-     * @brief Lets the computed metrics read the reward entries they name in `reward_inputs`: asks `rewards` to record
-     * those entries each tick. Call after `set_metrics` (and `select`) and after the rewards are set.
-     *
-     * @param rewards The env's reward manager.
-     */
+    // Asks rewards to record the entries the active metrics read through `reward_inputs()`. Call after the rewards are set
     void bind_rewards(reward::RewardManager& rewards);
 
-    /**
-     * @brief Resets previous state with a new state at the start of a new episode.
-     * 
-     * @param initial_state The initial arena state to reset to.
-     */
+    // Starts an episode with its initial state as the previous state.
     void reset(const ffi::ArenaState& initial_state);
 
-    /**
-     * @brief Calculates the metrics for any given tick for a given agent.
-     * 
-     * @param agent The agent to get the metrics for.
-     * @param current_state The current arena state to utilize in metric calculation.
-     * @param track_telemetry Whether to add the metrics to the telemetry. False for agents that aren't trained on.
-     * @param reward_values This tick's reward values from the env's reward manager, for metrics with reward inputs.
-     */
     void calculate_metrics(const env::AgentMeta& agent, const ffi::ArenaState& current_state, bool track_telemetry = true,
                            const reward::RewardTickValues* reward_values = nullptr);
 
-    /**
-     * @brief Updates the previous state. Called after all metrics for a tick have been fetched.
-     * 
-     * @param arena_state The state to set the previous state to.
-     */
     void update_previous_state(const ffi::ArenaState& arena_state);
 
-    /**
-     * @brief Updates the internal telemetry map with new values and zero accumulators.
-     */
+    // Publishes the totals accumulated since the last call and begins new ones.
     void update_telemetry();
 
-    /**
-     * @brief Fetches the telemetry pointer.
-     *
-     * NOTE: Only call AFTER `update_telemetry`.
-     * 
-     * @return const std::unordered_map<std::string, MetricTotals>& - The telemetry pointer. 
-     */
+    // Totals as of the last `update_telemetry()`.
     [[nodiscard]] const std::unordered_map<std::string, MetricTotals>& get_telemetry() const {
         return telemetry_breakdown_;
     }
