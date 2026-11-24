@@ -1,32 +1,33 @@
 // buta-ppo/src/env/vec_env.cpp
-
+#include "vec_env.hpp"
 #include "buta_ppo/ffi.h"
 #include "rocketsim_env.hpp"
-#include "vec_env.hpp"
 #include "rl/ppo_runner.hpp"
 
+#include <algorithm>
 #include <chrono>
-#include <cstddef>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <iostream>
 #include <memory>
 #include <random>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace buta_ppo::env {
 
 VecEnv::VecEnv(
     size_t num_envs,
-    const std::vector<rl::MatchDistribution>& match_distributions, 
-    const std::vector<state::StateSetterDistribution>& setter_distributions, 
+    const std::vector<rl::MatchDistribution>& match_distributions,
+    const std::vector<state::StateSetterDistribution>& setter_distributions,
     const std::vector<reward::RewardEntry>& reward_entries,
     const std::vector<metric::MetricEntry>& metric_entries,
-    size_t num_threads, 
-    int ticks_per_step, 
+    size_t num_threads,
+    int ticks_per_step,
     const EpisodeLimits& episode_limits,
-    size_t max_players_per_team, 
+    size_t max_players_per_team,
     bool render,
     const rl::PFSPConfig& pfsp_cfg,
     const std::vector<int>& worker_cpus,
@@ -93,21 +94,21 @@ VecEnv::VecEnv(
             }
 
             envs_.push_back(std::make_unique<RocketSimEnv>(
-                layout, 
+                layout,
                 setter_distributions,
                 reward_entries,
                 metric_entries,
-                ticks_per_step, 
+                ticks_per_step,
                 episode_limits,
-                max_players_per_team, 
-                std::random_device{}(), 
+                max_players_per_team,
+                std::random_device{}(),
                 render,
                 opponent_team,
                 external_sides
             ));
-            // Each metric entry is measured in its share of this layout's envs, spread evenly by rank over its self-play
-            // envs and over its PFSP envs separately: spreading over all of them could line up with the PFSP envs'
-            // own spread and measure only those.
+            // Each metric entry is measured in its share of this layout's envs, spread evenly by rank over its
+            // self-play envs and over its PFSP envs separately: spreading over all of them could line up with the PFSP
+            // envs' own spread and measure only those.
             if (is_pfsp) {
                 envs_.back()->set_metric_sampling(pfsp_rank++, pfsp_for_dist, metric_env_share);
             } else {
@@ -137,15 +138,18 @@ VecEnv::VecEnv(
     single_obs_size_ = envs_[0]->get_obs_size();
     action_space_size_ = envs_[0]->get_action_space_size();
 
-    // Allocate Tensor Buffers
+    // Pinned, so the rollout's copies to the GPU don't block.
     const auto pinned_opts = torch::TensorOptions().device(torch::kCPU).dtype(torch::kFloat32).pinned_memory(true);
+    const auto rows = static_cast<int64_t>(total_agents_);
+    const auto obs_size = static_cast<int64_t>(single_obs_size_);
+    const auto action_size = static_cast<int64_t>(action_space_size_);
 
-    batched_obs_ = torch::zeros({(int64_t)total_agents_, (int64_t)single_obs_size_}, pinned_opts);
-    batched_action_masks_ = torch::zeros({(int64_t)total_agents_, (int64_t)action_space_size_}, pinned_opts);
-    batched_rewards_ = torch::zeros({(int64_t)total_agents_}, pinned_opts);
-    batched_terminated_ = torch::zeros({(int64_t)total_agents_}, pinned_opts);
-    batched_truncated_ = torch::zeros({(int64_t)total_agents_}, pinned_opts);
-    batched_terminal_obs_ = torch::zeros({(int64_t)total_agents_, (int64_t)single_obs_size_}, pinned_opts);
+    batched_obs_ = torch::zeros({rows, obs_size}, pinned_opts);
+    batched_action_masks_ = torch::zeros({rows, action_size}, pinned_opts);
+    batched_rewards_ = torch::zeros({rows}, pinned_opts);
+    batched_terminated_ = torch::zeros({rows}, pinned_opts);
+    batched_truncated_ = torch::zeros({rows}, pinned_opts);
+    batched_terminal_obs_ = torch::zeros({rows, obs_size}, pinned_opts);
 
     // Split the envs into two groups with about half the agents each, on an env boundary, so one group's physics
     // can run while the other group's inference does. With a single env there is only one group.
@@ -262,8 +266,7 @@ void VecEnv::step_env(size_t env_idx) {
     }
 
     if (result.is_terminated || result.is_truncated) {
-
-        // Route the final obs buffer to terminal obs.
+        // Only truncations need their final obs: the rollout bootstraps their value from it.
         if (result.is_truncated) {
             float* terminal_obs = batched_terminal_obs_.data_ptr<float>();
             for (size_t a = 0; a < num_agents; ++a) {
@@ -296,7 +299,14 @@ void VecEnv::write_obs_and_masks(size_t env_idx, const std::vector<float>& obs, 
     }
 }
 
-void VecEnv::dispatch(const util::WorkerPool::Task& task, const int* batched_actions, size_t env_begin, size_t env_end) {
+void VecEnv::require_idle(const char* caller) const {
+    if (group_in_flight_) {
+        throw std::logic_error(std::string("VecEnv::") + caller + " called while an env group is still stepping.");
+    }
+}
+
+void VecEnv::dispatch(const util::WorkerPool::Task& task, const int* batched_actions, size_t env_begin,
+                      size_t env_end) {
     // Published to the workers by the pool's dispatch.
     current_actions_ptr_ = batched_actions;
     pool_.dispatch(task, env_begin, env_end);
@@ -321,9 +331,7 @@ BatchedStepResult VecEnv::step_result_rows(size_t row_begin, size_t row_count) c
 }
 
 BatchedResetResult VecEnv::reset() {
-    if (group_in_flight_) {
-        throw std::logic_error("VecEnv::reset called while an env group is still stepping.");
-    }
+    require_idle("reset");
     dispatch(reset_task_, nullptr, 0, num_envs_);
     wait_for_workers();
     return { batched_obs_, batched_action_masks_ };
@@ -349,18 +357,15 @@ std::optional<BatchedResetResult> VecEnv::handle_viewer_keys() {
 }
 
 BatchedStepResult VecEnv::step(const int* batched_actions) {
-    if (group_in_flight_) {
-        throw std::logic_error("VecEnv::step called while an env group is still stepping.");
-    }
+    require_idle("step");
     dispatch(step_task_, batched_actions, 0, num_envs_);
     wait_for_workers();
-    return { batched_obs_, batched_action_masks_, batched_rewards_, batched_terminated_, batched_truncated_, batched_terminal_obs_ };
+    return { batched_obs_, batched_action_masks_, batched_rewards_, batched_terminated_, batched_truncated_,
+             batched_terminal_obs_ };
 }
 
 void VecEnv::step_async(size_t group, const int* batched_actions) {
-    if (group_in_flight_) {
-        throw std::logic_error("VecEnv::step_async called while another env group is still stepping.");
-    }
+    require_idle("step_async");
     const EnvGroup& g = groups_.at(group);
     dispatch(step_task_, batched_actions, g.env_begin, g.env_end);
     group_in_flight_ = true;
@@ -379,9 +384,7 @@ BatchedStepResult VecEnv::wait() {
 }
 
 std::vector<PFSPOutcome> VecEnv::collect_pfsp_outcomes() {
-    if (group_in_flight_) {
-        throw std::logic_error("VecEnv::collect_pfsp_outcomes called while an env group is still stepping.");
-    }
+    require_idle("collect_pfsp_outcomes");
 
     std::vector<PFSPOutcome> slot_outcomes(num_opponent_slots_);
     for (size_t i = 0; i < num_envs_; i++) {
@@ -395,9 +398,7 @@ std::vector<PFSPOutcome> VecEnv::collect_pfsp_outcomes() {
 }
 
 EpisodeCounts VecEnv::collect_episode_counts() {
-    if (group_in_flight_) {
-        throw std::logic_error("VecEnv::collect_episode_counts called while an env group is still stepping.");
-    }
+    require_idle("collect_episode_counts");
 
     EpisodeCounts total;
     for (EpisodeCounts& counts : env_episode_counts_) {
@@ -410,9 +411,7 @@ EpisodeCounts VecEnv::collect_episode_counts() {
 }
 
 EnvCostCounts VecEnv::collect_cost_counts() {
-    if (group_in_flight_) {
-        throw std::logic_error("VecEnv::collect_cost_counts called while an env group is still stepping.");
-    }
+    require_idle("collect_cost_counts");
 
     EnvCostCounts total;
     for (size_t i = 0; i < num_envs_; i++) {
@@ -428,9 +427,7 @@ EnvCostCounts VecEnv::collect_cost_counts() {
 }
 
 void VecEnv::set_heavy_workload(bool enabled) {
-    if (group_in_flight_) {
-        throw std::logic_error("VecEnv::set_heavy_workload called while an env group is still stepping.");
-    }
+    require_idle("set_heavy_workload");
     for (auto& env : envs_) {
         env->set_heavy_workload(enabled);
     }
@@ -449,9 +446,7 @@ VecEnv::MetricSampling VecEnv::get_metric_sampling() const {
 }
 
 void VecEnv::update_telemetry_breakdowns() {
-    if (group_in_flight_) {
-        throw std::logic_error("VecEnv::update_telemetry_breakdowns called while an env group is still stepping.");
-    }
+    require_idle("update_telemetry_breakdowns");
 
     // Rewards reset.
     for (auto& [name, totals] : aggregate_reward_breakdown_) {
@@ -460,8 +455,7 @@ void VecEnv::update_telemetry_breakdowns() {
 
     // Metrics reset.
     for (auto& [name, totals] : aggregate_metric_breakdown_) {
-        totals.value = 0.0;
-        totals.count = 0;
+        totals = metric::MetricTotals{};
     }
 
     // Update for both in one pass.

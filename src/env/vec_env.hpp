@@ -12,43 +12,39 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include <memory>
-#include <optional>
 
 #include <torch/torch.h>
 
-// Forward declarations.
 namespace buta_ppo::rl  { struct MatchDistribution; }
 namespace buta_ppo::env { class RocketSimEnv; }
 
 namespace buta_ppo::env {
 
-/**
- * @brief Batched result from resetting envs.
- */
+// Every row's obs and action mask after a reset. Views of the batched buffers, overwritten by the next step.
 struct BatchedResetResult {
     torch::Tensor observations;
     torch::Tensor action_masks;
 };
 
-/**
- * @brief Batched result for stepping envs.
- */
+// A step's results, one row per agent. Views of the batched buffers, overwritten by the next step. Envs whose episode
+// ended are already reset, so their rows of `observations` and `action_masks` start the next episode, and
+// `terminal_observations` holds the obs they ended on. It's only written for truncations, which the rollout
+// bootstraps from.
 struct BatchedStepResult {
     torch::Tensor observations;
     torch::Tensor action_masks;
     torch::Tensor rewards;
-    torch::Tensor terminated;
-    torch::Tensor truncated;
+    torch::Tensor terminated; // 1 where a goal ended the agent's episode this step.
+    torch::Tensor truncated;  // 1 where a limit cut it short.
     torch::Tensor terminal_observations;
 };
 
-/**
- * @brief A contiguous range of batched rows.
- */
+// A contiguous range of batched rows.
 struct RowRange {
     size_t begin = 0;
     size_t count = 0;
@@ -101,10 +97,14 @@ struct PFSPOutcome {
 };
 
 /**
- * @brief Manages the thread pool for multiple RocketSim envs in parallel and construct batches.
+ * @brief The training envs: steps every `RocketSimEnv` on a worker pool and gathers the results into pinned batched
+ * buffers, one row per agent, that the rollout reads directly. The buffers are never reallocated, since the rollout's
+ * CUDA graphs read them by address.
  *
- * An env's agents don't occupy contiguous rows of the batched buffers. Each agent has its own row, given by
- * `agent_rows_`, so the rows can be ordered by role (learner rows first) instead of by env.
+ * Rows are ordered by role, not by env: the learner rows of every group first (rows [0, learner agents)), then the
+ * PFSP opponents' rows by group and slot. `agent_rows_` maps each env's agents to their rows. The envs are split into
+ * two groups, so one steps on the workers (`step_async`) while the main thread runs the other's inference. An env
+ * whose episode ends is reset by its worker right away.
  */
 class VecEnv {
 private:
@@ -142,7 +142,6 @@ private:
     torch::Tensor batched_truncated_;
     torch::Tensor batched_terminal_obs_;
 
-
     // Env groups for pipelined stepping. Two groups when there are at least 2 envs, otherwise one.
     std::vector<EnvGroup> groups_;
     bool group_in_flight_ = false;
@@ -158,34 +157,25 @@ private:
     // Last, so the workers are stopped before anything they use is destroyed.
     util::WorkerPool pool_;
 
-    /**
-     * @brief Steps one env with its actions from the current batched actions and writes its results to its rows.
-     *
-     * Run by the workers. Resets the env when its episode ended.
-     */
+    // Steps one env with its actions from the current batched actions and writes its results to its rows. Run by the
+    // workers. Resets the env when its episode ended.
     void step_env(size_t env_idx);
 
-    /**
-     * @brief Wakes the workers to run `task` on envs [env_begin, env_end). Returns immediately.
-     */
+    // Wakes the workers to run `task` on envs [env_begin, env_end). Returns immediately.
     void dispatch(const util::WorkerPool::Task& task, const int* batched_actions, size_t env_begin, size_t env_end);
 
-    /**
-     * @brief Blocks until the workers have finished the dispatched batch.
-     */
+    // Blocks until the workers have finished the dispatched batch.
     void wait_for_workers();
 
-    /**
-     * @brief Scatters an env's per-agent obs and action masks into its agents' rows of the batched buffers.
-     */
+    // Scatters an env's per-agent obs and action masks into its agents' rows of the batched buffers.
     void write_obs_and_masks(size_t env_idx, const std::vector<float>& obs, const std::vector<float>& masks);
 
-    /**
-     * @brief The rows of the batched step buffers belonging to a range of rows.
-     */
+    // The rows of the batched step buffers belonging to a range of rows.
     [[nodiscard]] BatchedStepResult step_result_rows(size_t row_begin, size_t row_count) const;
 
-    
+    // Throws if an env group is stepping, naming `caller`.
+    void require_idle(const char* caller) const;
+
 public:
     VecEnv(
         size_t num_envs,
@@ -193,10 +183,10 @@ public:
         const std::vector<state::StateSetterDistribution>& setter_distributions,
         const std::vector<reward::RewardEntry>& reward_entries,
         const std::vector<metric::MetricEntry>& metric_entries,
-        size_t num_threads, 
-        int ticks_per_step = 8, 
+        size_t num_threads,
+        int ticks_per_step = 8,
         const EpisodeLimits& episode_limits = {},
-        size_t max_players_per_team = 4, 
+        size_t max_players_per_team = 4,
         bool render = false,
         const rl::PFSPConfig& pfsp_cfg = {},
         const std::vector<int>& worker_cpus = {},
@@ -206,13 +196,7 @@ public:
 
     ~VecEnv();
 
-    /**
-     * @brief Reset the vectorized environements.
-     * 
-     * NOTE: Do not read any rewards or dones after this call and before a step call as the data is stale.
-     * 
-     * @return BatchedResetResult The result of the reset.
-     */
+    // Resets every env. Only the obs and masks are fresh: rewards, dones and terminal obs keep the last step's values.
     [[nodiscard]] BatchedResetResult reset();
 
     /**
@@ -223,12 +207,8 @@ public:
      */
     [[nodiscard]] std::optional<BatchedResetResult> handle_viewer_keys();
 
-    /**
-     * @brief Step every env and retrieve the batched result.
-     * 
-     * @param batched_actions The actions to dispatch to the workers.
-     * @return BatchedStepResult The entire result of all worker's step.
-     */
+    // Steps every env with `batched_actions` (one per row, opponent rows included) and waits for them. Render uses it;
+    // training pipelines the two groups with `step_async` and `wait`.
     [[nodiscard]] BatchedStepResult step(const int* batched_actions);
 
     /**
@@ -263,11 +243,8 @@ public:
      */
     void set_heavy_workload(bool enabled);
 
-    /**
-     * @brief Update the aggregated rewards and metrics for telemetry logging.
-     * 
-     * Clears the per env accumulators and throws an error if called when a group is stepping.
-     */
+    // Sums every env's reward and metric totals since the last call into `get_reward_breakdown` and
+    // `get_metric_breakdown`. Must not be called while an env group is stepping.
     void update_telemetry_breakdowns();
 
     /**
@@ -286,16 +263,20 @@ public:
      */
     [[nodiscard]] EpisodeCounts collect_episode_counts();
 
-    [[nodiscard]] const std::unordered_map<std::string, reward::RewardTotals>& get_reward_breakdown() const { return aggregate_reward_breakdown_; };
-    [[nodiscard]] const std::unordered_map<std::string, metric::MetricTotals>& get_metric_breakdown() const { return aggregate_metric_breakdown_; };
-    [[nodiscard]] const std::vector<EnvGroup>& get_groups() const { return groups_; };
+    [[nodiscard]] const std::unordered_map<std::string, reward::RewardTotals>& get_reward_breakdown() const {
+        return aggregate_reward_breakdown_;
+    }
+    [[nodiscard]] const std::unordered_map<std::string, metric::MetricTotals>& get_metric_breakdown() const {
+        return aggregate_metric_breakdown_;
+    }
+    [[nodiscard]] const std::vector<EnvGroup>& get_groups() const { return groups_; }
     // Every agent's row, which is the row count of the batched buffers and the batched actions.
-    [[nodiscard]] size_t get_total_agents() const { return total_agents_; };
+    [[nodiscard]] size_t get_total_agents() const { return total_agents_; }
     // Agents controlled by the learning policy. Their rows are [0, learner agents).
-    [[nodiscard]] size_t get_learner_agents() const { return learner_agents_; };
-    [[nodiscard]] size_t get_num_opponent_slots() const { return num_opponent_slots_; };
-    [[nodiscard]] size_t get_single_obs_size() const { return single_obs_size_; };
-    [[nodiscard]] size_t get_action_space_size() const { return action_space_size_; };
+    [[nodiscard]] size_t get_learner_agents() const { return learner_agents_; }
+    [[nodiscard]] size_t get_num_opponent_slots() const { return num_opponent_slots_; }
+    [[nodiscard]] size_t get_single_obs_size() const { return single_obs_size_; }
+    [[nodiscard]] size_t get_action_space_size() const { return action_space_size_; }
     // Envs that compute at least one metric entry, and the fewest and most entries an env computes.
     struct MetricSampling { size_t measuring_envs = 0, min_active = 0, max_active = 0; };
     [[nodiscard]] MetricSampling get_metric_sampling() const;
