@@ -3,6 +3,7 @@
 #include "state/setters.hpp"
 #include "rating.hpp"
 #include "util/file_utils.hpp"
+#include "util/game_constants.hpp"
 
 #include <cmath>
 #include <stdexcept>
@@ -110,7 +111,7 @@ Gauntlet::Gauntlet(const EvalConfig& config, const ModelConfig& model_config, st
     }
 
     // The cap in physics ticks.
-    const int cap_ticks = static_cast<int>(std::lround(config_.game_cap_seconds * 120.0f));
+    const int cap_ticks = static_cast<int>(std::lround(config_.game_cap_seconds * util::game::TICKS_PER_SECOND));
     env_ = std::make_unique<env::EvalVecEnv>(
         std::move(games), config_.active_anchors, static_cast<int>(model_config_.ticks_per_step), cap_ticks,
         static_cast<size_t>(model_config_.max_players_per_team), num_threads, worker_cpus);
@@ -399,7 +400,7 @@ EvalResult Gauntlet::run(int64_t learner_steps, ActorCritic learner) {
         size_result.losses = t.losses;
         size_result.draws = t.draws;
         const int games = t.wins + t.losses + t.draws;
-        size_result.mean_game_seconds = games > 0 ? static_cast<double>(t.ticks) / 120.0 / games : 0.0;
+        size_result.mean_game_seconds = games > 0 ? static_cast<double>(t.ticks) / util::game::TICKS_PER_SECOND / games : 0.0;
 
         RatingFit fit{0.0, 0.0}; // The reference's rating, used when no anchor is rated in this size.
         if (!rated[size_idx].empty()) {

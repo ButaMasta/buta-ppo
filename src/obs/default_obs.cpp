@@ -28,7 +28,7 @@ DefaultObs::DefaultObs(size_t max_players_per_team, uint8_t tick_skip, uint32_t 
 
     // Find action steps needed to hit target prediction times.
     for (size_t i = 0; i < BALL_PRED_TIMES_COUNT; i++) {
-        float target_ticks = BALL_PRED_TIMES[i] * 120.0f;
+        float target_ticks = BALL_PRED_TIMES[i] * util::game::TICKS_PER_SECOND;
         size_t action_steps = static_cast<size_t>(std::round(target_ticks / tick_skip_));
 
         // Ensure the first is the next action step.

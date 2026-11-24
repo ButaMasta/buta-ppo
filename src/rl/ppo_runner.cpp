@@ -7,6 +7,7 @@
 #include "platform/process.hpp"
 #include "util/event_file_writer.hpp"
 #include "util/file_utils.hpp"
+#include "util/game_constants.hpp"
 
 #include <ATen/cuda/CUDAContext.h>
 #include <ATen/cuda/CUDAEvent.h>
@@ -48,7 +49,7 @@ constexpr const char* EVAL_DIR_SUFFIX = "_eval";
  * @throws std::invalid_argument If the limit is negative, not finite, too large, or shorter than one tick.
  */
 int limit_ticks(float seconds, const std::string& name) {
-    constexpr double TICKS_PER_SECOND = 120.0;
+    constexpr double TICKS_PER_SECOND = util::game::TICKS_PER_SECOND;
     if (!std::isfinite(seconds) || seconds < 0.0f) {
         throw std::invalid_argument(name + " must be finite and at least 0 (0 turns it off).");
     }

@@ -4,6 +4,7 @@
 #include "env/eval_vec_env.hpp"
 #include "state/setters.hpp"
 #include "util/file_utils.hpp"
+#include "util/game_constants.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -108,7 +109,7 @@ std::string NextoLadder::calibrate(const NextoLadderSettings& settings, const Ca
     std::vector<std::vector<Tally>> tally(pairings.size(), std::vector<Tally>(MAX_TEAM_SIZE));
     const size_t games_per_pairing = MAX_TEAM_SIZE * calibration.bank_size * 2;
     const size_t pairings_at_once = std::max<size_t>(1, calibration.max_games_at_once / games_per_pairing);
-    const int cap_ticks = static_cast<int>(std::lround(settings.game_cap_seconds * 120.0f));
+    const int cap_ticks = static_cast<int>(std::lround(settings.game_cap_seconds * util::game::TICKS_PER_SECOND));
 
     // One set of envs for `pairings_at_once` pairings, reused for every round of pairings with their bots swapped in,
     // which bounds memory (about 2 MiB per env) whatever the calibration's size.

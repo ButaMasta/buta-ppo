@@ -5,6 +5,9 @@
 // where it has them.
 namespace buta_ppo::util::game {
 
+// Physics ticks per second.
+inline constexpr float TICKS_PER_SECOND = 120.0f;
+
 // The side walls are at x = ±SIDE_WALL_X, and the back of each goal's net at y = ±BACK_NET_Y.
 inline constexpr float SIDE_WALL_X = 4096.0f;
 inline constexpr float BACK_NET_Y = 6000.0f;
