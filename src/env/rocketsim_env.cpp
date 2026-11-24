@@ -103,7 +103,7 @@ RocketSimEnv::RocketSimEnv(
     }
 
     // Initial shuffle of indices.
-    obs_builder_.team_indices_rand(agents_);
+    obs_builder_.shuffle_car_slots(agents_);
 
     // Construct state setter dist.
     std::vector<double> weights;
@@ -192,7 +192,7 @@ void RocketSimEnv::reset_episode_state() {
     reward_manager_.reset(agents_, arena_state_);
     metric_manager_.reset(arena_state_);
     obs_builder_.reset();
-    obs_builder_.team_indices_rand(agents_);
+    obs_builder_.shuffle_car_slots(agents_);
 }
 
 void RocketSimEnv::apply_actions(const int* actions) {

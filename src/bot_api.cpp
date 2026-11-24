@@ -118,7 +118,7 @@ BOT_API buta_ppo::ffi::CarControls bot_api_get_action(void* ctx_ptr, const buta_
 
         // Reshuffle slots once per kickoff (the in-game equivalent of reset), or when the roster changes.
         if (new_kickoff || roster_changed) {
-            ctx->obs_builder->team_indices_rand(ctx->agents);
+            ctx->obs_builder->shuffle_car_slots(ctx->agents);
         }
 
         // Build obs.

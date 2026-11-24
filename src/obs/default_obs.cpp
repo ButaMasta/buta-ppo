@@ -1,22 +1,30 @@
 // buta-ppo/src/obs/default_obs.cpp
-
 #include "default_obs.hpp"
 #include "env/rocketsim_env.hpp" // For AgentMeta
 #include "util/math_utils.hpp"
+
 #include <algorithm>
-#include <cstddef>
 #include <cmath>
+#include <cstddef>
 #include <stdexcept>
 
 namespace math = buta_ppo::util::math;
 
 namespace buta_ppo::obs {
 
+namespace {
+
+bool exceeds_moe(float a, float b, float moe) {
+    return std::abs(a - b) > moe;
+}
+
+} // namespace
+
 DefaultObs::DefaultObs(size_t max_players_per_team, uint8_t tick_skip, uint32_t seed)
     : max_players_per_team_(max_players_per_team), tick_skip_(tick_skip), rng_(seed) {
     ball_pred_arena_ = ffi::create_arena_ball_sim(0);
-    team_A_indices_.reserve(max_players_per_team_);
-    team_B_indices_.reserve(max_players_per_team_);
+    blue_slots_.reserve(max_players_per_team_);
+    orange_slots_.reserve(max_players_per_team_);
 
     // Find action steps needed to hit target prediction times.
     for (size_t i = 0; i < BALL_PRED_TIMES_COUNT; i++) {
@@ -32,40 +40,37 @@ DefaultObs::DefaultObs(size_t max_players_per_team, uint8_t tick_skip, uint32_t 
 }
 
 size_t DefaultObs::get_obs_size() const {
-    return BALL_OBS + (BALL_OBS * BALL_PRED_TIMES_COUNT) + BOOST_PAD_OBS + AGENT_CAR_OBS + (OTHER_CAR_OBS * (max_players_per_team_ * 2 - 1));
+    return BALL_OBS + (BALL_OBS * BALL_PRED_TIMES_COUNT) + BOOST_PAD_OBS + AGENT_CAR_OBS +
+           (OTHER_CAR_OBS * (max_players_per_team_ * 2 - 1));
 }
 
 void DefaultObs::reset() {
     tick_last_updated_ball_pred_ = UINT64_MAX;
 }
 
-void DefaultObs::team_indices_rand(const std::vector<env::AgentMeta>& agents) {
-    team_A_indices_.clear();
-    team_B_indices_.clear();
+void DefaultObs::shuffle_car_slots(const std::vector<env::AgentMeta>& agents) {
+    blue_slots_.clear();
+    orange_slots_.clear();
 
     for (const env::AgentMeta& agent : agents) {
         if (agent.team == ffi::Team::Blue) {
-            team_A_indices_.push_back(agent.car_id);
+            blue_slots_.push_back(agent.car_id);
         } else {
-            team_B_indices_.push_back(agent.car_id);
+            orange_slots_.push_back(agent.car_id);
         }
     }
 
     // Resizing down would drop cars (possibly the agent itself) and overrun the obs buffer.
-    if (team_A_indices_.size() > max_players_per_team_ || team_B_indices_.size() > max_players_per_team_) {
+    if (blue_slots_.size() > max_players_per_team_ || orange_slots_.size() > max_players_per_team_) {
         throw std::invalid_argument("DefaultObs: a team has more cars than max_players_per_team.");
     }
 
     // Fill empty slots so they are also shuffled.
-    team_A_indices_.resize(max_players_per_team_, UINT32_MAX);
-    team_B_indices_.resize(max_players_per_team_, UINT32_MAX);
+    blue_slots_.resize(max_players_per_team_, UINT32_MAX);
+    orange_slots_.resize(max_players_per_team_, UINT32_MAX);
 
-    std::shuffle(team_A_indices_.begin(), team_A_indices_.end(), rng_);
-    std::shuffle(team_B_indices_.begin(), team_B_indices_.end(), rng_);
-}
-
-bool DefaultObs::exceeds_moe(const float& a, const float& b, const float& moe) const {
-    return std::abs(a - b) > moe;
+    std::shuffle(blue_slots_.begin(), blue_slots_.end(), rng_);
+    std::shuffle(orange_slots_.begin(), orange_slots_.end(), rng_);
 }
 
 bool DefaultObs::needs_repred(const ffi::BallSimBallState& curr_ball_sim_state) const {
@@ -89,6 +94,7 @@ void DefaultObs::pred_ballsim(const ffi::BallSimBallState& curr_arena_ball_state
     const bool forced = min_repred_interval_ > 0 && ++updates_since_repred_ >= min_repred_interval_;
     const bool repred = forced || needs_repred(curr_arena_ball_state);
     if (repred) {
+        // Off the prediction: redo it from the real ball.
         updates_since_repred_ = 0;
         repredictions_++;
         ffi::set_ball_state_ball_sim(ball_pred_arena_, curr_arena_ball_state);
@@ -99,6 +105,7 @@ void DefaultObs::pred_ballsim(const ffi::BallSimBallState& curr_arena_ball_state
             ffi::get_ball_sim_arena_ball_state(ball_pred_arena_, ball_pred_[i]);
         }
     } else {
+        // Still on it: step one past the end, into the slot of the step that just passed.
         ffi::step_arena_ball_sim(ball_pred_arena_, tick_skip_);
         ffi::get_ball_sim_arena_ball_state(ball_pred_arena_, ball_pred_[ball_pred_head_]);
 
@@ -125,6 +132,8 @@ void DefaultObs::write_vel(float*& ptr, const float* vec, bool invert_team, bool
     *ptr++ = vec[2] * VEL_COEF;
 }
 
+// Angular velocity is a pseudovector: a mirror in X negates its Y and Z, not its X. The 180° rotation is a plain
+// rotation, so it negates X and Y like any vector.
 void DefaultObs::write_ang_vel(float*& ptr, const float* vec, bool invert_team, bool invert_x) const {
     float x_mult = invert_team ? -1.0f : 1.0f;
     float y_mult = (invert_team ? -1.0f : 1.0f) * (invert_x ? -1.0f : 1.0f);
@@ -142,6 +151,7 @@ void DefaultObs::write_dir(float*& ptr, const float* vec, bool invert_team, bool
     *ptr++ = vec[2];
 }
 
+// A mirror makes the car's frame left-handed. Negating the mirrored right vector keeps it pointing to the car's right.
 void DefaultObs::write_right_dir(float*& ptr, const float* vec, bool invert_team, bool invert_x) const {
     float x_mult = invert_team ? -1.0f : 1.0f;
     float y_mult = (invert_team ? -1.0f : 1.0f) * (invert_x ? -1.0f : 1.0f);
@@ -151,12 +161,13 @@ void DefaultObs::write_right_dir(float*& ptr, const float* vec, bool invert_team
     *ptr++ = vec[2] * z_mult;
 }
 
-void DefaultObs::write_ball_pred(float*& ptr, const float* agent_pos, const float* agent_vel, bool invert_team, bool invert_x) {
+void DefaultObs::write_ball_pred(float*& ptr, const float* agent_pos, const float* agent_vel, bool invert_team,
+                                 bool invert_x) {
     for (size_t i = 0; i < BALL_PRED_TIMES_COUNT; i++) {
         size_t step_offset = ball_pred_indices_[i];
         size_t ring_buff_idx = (ball_pred_head_ + step_offset - 1) % ball_pred_buffer_size_;
         const ffi::BallSimPhysState& curr_pred_phys = ball_pred_[ring_buff_idx].phys;
-        
+
         write_pos(ptr, curr_pred_phys.pos, invert_team, invert_x);
 
         float rel_pos[3];
@@ -164,7 +175,7 @@ void DefaultObs::write_ball_pred(float*& ptr, const float* agent_pos, const floa
         write_pos(ptr, rel_pos, invert_team, invert_x);
 
         write_vel(ptr, curr_pred_phys.vel, invert_team, invert_x);
-        
+
         float rel_vel[3];
         math::sub_vec3(curr_pred_phys.vel, agent_vel, rel_vel);
         write_vel(ptr, rel_vel, invert_team, invert_x);
@@ -173,7 +184,9 @@ void DefaultObs::write_ball_pred(float*& ptr, const float* agent_pos, const floa
     }
 }
 
-void DefaultObs::write_car(float*& ptr, const ffi::ArenaState& arena_state, uint32_t target_car_id, const float* agent_pos, const float* agent_vel, bool invert_team, bool invert_x, bool is_agent) const {
+void DefaultObs::write_car(float*& ptr, const ffi::ArenaState& arena_state, uint32_t target_car_id,
+                           const float* agent_pos, const float* agent_vel, bool invert_team, bool invert_x,
+                           bool is_agent) const {
     const auto& car = arena_state.cars[target_car_id];
     size_t obs_size = is_agent ? AGENT_CAR_OBS : OTHER_CAR_OBS;
 
@@ -237,6 +250,7 @@ bool DefaultObs::build_obs(
     const float* agent_vel = agent_phys.vel;
 
     bool invert_team = (agent.team == ffi::Team::Orange);
+    // Mirror in X so the agent is always on the positive half, halving the states to learn.
     float perceived_x = agent_pos[0] * (invert_team ? -1.0f : 1.0f);
     bool invert_x = perceived_x < 0.0f;
 
@@ -247,13 +261,13 @@ bool DefaultObs::build_obs(
     float rel_pos[3];
     math::sub_vec3(ball_phys.pos, agent_pos, rel_pos);
     write_pos(ptr, rel_pos, invert_team, invert_x);
-    
+
     write_vel(ptr, ball_phys.vel, invert_team, invert_x);
-    
+
     float rel_vel[3];
     math::sub_vec3(ball_phys.vel, agent_vel, rel_vel);
     write_vel(ptr, rel_vel, invert_team, invert_x);
-    
+
     write_ang_vel(ptr, ball_phys.ang_vel, invert_team, invert_x);
 
     // Ball Pred.
@@ -268,7 +282,7 @@ bool DefaultObs::build_obs(
     pred_ballsim(curr_state, arena_state.tick_count);
     write_ball_pred(ptr, agent_pos, agent_vel, invert_team, invert_x);
 
-    // Boost Pads.
+    // Boost Pads. Rotating the field reverses the pads' (Y, X) order. Mirroring then swaps pads that share a Y.
     const auto& pads = arena_state.boost_pads;
 
     for (size_t i = 0; i < BOOST_PADS_BIG_COUNT; i++) {
@@ -288,8 +302,8 @@ bool DefaultObs::build_obs(
     // Agent Car.
     write_car(ptr, arena_state, agent.car_id, agent_pos, agent_vel, invert_team, invert_x, true);
 
-    const auto& teammate_list = (agent.team == ffi::Team::Blue) ? team_A_indices_ : team_B_indices_;
-    const auto& opponent_list = (agent.team == ffi::Team::Blue) ? team_B_indices_ : team_A_indices_;
+    const auto& teammate_list = (agent.team == ffi::Team::Blue) ? blue_slots_ : orange_slots_;
+    const auto& opponent_list = (agent.team == ffi::Team::Blue) ? orange_slots_ : blue_slots_;
 
     // Teammate Cars.
     for (uint32_t other_car_id : teammate_list) {
@@ -298,7 +312,6 @@ bool DefaultObs::build_obs(
             write_empty_car(ptr);
             continue;
         }
-        // Actual teammate car.
         write_car(ptr, arena_state, other_car_id, agent_pos, agent_vel, invert_team, invert_x, false);
     }
 
@@ -308,7 +321,6 @@ bool DefaultObs::build_obs(
             write_empty_car(ptr);
             continue;
         }
-        // Actual opponent car.
         write_car(ptr, arena_state, other_car_id, agent_pos, agent_vel, invert_team, invert_x, false);
     }
 
