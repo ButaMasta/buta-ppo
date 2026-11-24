@@ -4,30 +4,31 @@
 #include "buta_ppo/ffi.h"
 #include "util/clone_ptr.hpp"
 
-#include <vector>
-#include <random>
 #include <memory>
+#include <random>
 #include <utility>
+#include <vector>
 
-// Forward declaration.
 namespace buta_ppo::env { struct AgentMeta; }
 
 namespace buta_ppo::state {
 
 /**
- * @brief Abstract base class to be extended ensuring state setters have the necessary methods.
+ * @brief Sets up the arena at the start of each episode: where the cars and ball are, their speeds, boost.
+ *
+ * The env picks one setter per episode by weight and settles the cars' contacts afterwards, so a setter only has to
+ * place things. Each env has its own copy, shared by all of its episodes.
  */
 class StateSetter {
 public:
     virtual ~StateSetter() = default;
 
     /**
-     * @brief Applies the state setters configuration to the supplied arena.
-     * 
-     * @param arena The arena to set the state for.
-     * @param current_state The current state buffer to fill when the state setter is complete.
-     * @param agents The list of agents in the arena.
-     * @param rng The random device to use.
+     * @brief Places the cars and ball for a new episode.
+     *
+     * @param current_state Scratch to read the arena into and edit. Must match the arena on return.
+     * @param agents Every car in the match, indexed into `current_state.cars` by `car_id`.
+     * @param rng The env's RNG. Draw all randomness from it so a reseeded env replays the same episodes.
      */
     virtual void apply(
         const ffi::ArenaPtr& arena,
@@ -40,7 +41,8 @@ public:
 };
 
 /**
- * @brief Allows for a user friendly way to define a state setter with a desired weight to appear.
+ * @brief A setter and how often the env picks it. Weights are relative, so {kickoff, 1} and {random, 3} start a
+ * quarter of the episodes from kickoffs.
  */
 struct StateSetterDistribution {
     util::ClonePtr<StateSetter> setter;

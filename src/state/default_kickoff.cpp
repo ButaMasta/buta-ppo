@@ -6,15 +6,12 @@
 
 namespace buta_ppo::state {
 
-/**
- * @brief The state setter to represent normal rocket league random kickoff selection.
- */
 class DefaultKickoffSetter : public StateSetter {
 public:
     void apply(
-        const ffi::ArenaPtr& arena, 
-        ffi::ArenaState& current_state, 
-        const std::vector<env::AgentMeta>& /*agents*/, 
+        const ffi::ArenaPtr& arena,
+        ffi::ArenaState& current_state,
+        const std::vector<env::AgentMeta>& /*agents*/,
         std::mt19937& rng
     ) override {
         ffi::reset_to_random_kickoff(arena, rng(), true);
@@ -30,4 +27,4 @@ std::unique_ptr<StateSetter> create_default_kickoff_setter() {
     return std::make_unique<DefaultKickoffSetter>();
 }
 
-} // namespace buta_ppo::state 
+} // namespace buta_ppo::state

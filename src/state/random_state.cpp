@@ -10,9 +10,6 @@ namespace math = buta_ppo::util::math;
 
 namespace buta_ppo::state {
 
-/**
- * @brief Creates a random state with configurable values for enabling randomness of: ball speed, car speed, and cars on ground.
- */
 class RandomStateSetter : public StateSetter {
 private:
     bool rand_ball_speed_;
@@ -22,11 +19,11 @@ private:
 public:
     RandomStateSetter(bool rand_ball_speed, bool rand_car_speed, bool cars_on_ground)
         : rand_ball_speed_(rand_ball_speed), rand_car_speed_(rand_car_speed), cars_on_ground_(cars_on_ground) {}
-    
+
     void apply(
-        const ffi::ArenaPtr& arena, 
-        ffi::ArenaState& current_state, 
-        const std::vector<env::AgentMeta>& agents, 
+        const ffi::ArenaPtr& arena,
+        ffi::ArenaState& current_state,
+        const std::vector<env::AgentMeta>& agents,
         std::mt19937& rng
     ) override {
         // Reset to a normal kickoff first, then randomize to ensure a properly reset arena.
@@ -36,9 +33,8 @@ public:
         // Values used here are known arena and sim constants.
         std::uniform_real_distribution<float> rand_x(-3500.0f, 3500.0f);
         std::uniform_real_distribution<float> rand_y(-4000.0f, 4000.0f);
-        // Using 120.0f here as a general guess that safely allows any car rotation.
-        // only downside is that is misses out on valid states from 0.0f to 120.0f
-        // but realistically this is a non-issue for state space.
+        // 120 is a rough guess that safely fits a car at any rotation. The only downside is it misses valid states
+        // from 0 to 120, but realistically that's a non-issue for the state space.
         std::uniform_real_distribution<float> rand_z(120.0f, 1820.0f);
         std::uniform_real_distribution<float> rand_pitch(-1.5707f, 1.5707f);
         std::uniform_real_distribution<float> rand_yaw(-3.1415f, 3.1415f);
@@ -69,7 +65,7 @@ public:
         for (const auto& agent : agents) {
             auto& car = current_state.cars[agent.car_id];
 
-            car.phys.pos[0] = rand_x(rng); 
+            car.phys.pos[0] = rand_x(rng);
             car.phys.pos[1] = rand_y(rng);
             car.phys.pos[2] = cars_on_ground_ ? 17.0f : rand_z(rng);
 
@@ -82,11 +78,10 @@ public:
                     car.phys.vel[0] = car.phys.rot_mat[0][0] * s;
                     car.phys.vel[1] = car.phys.rot_mat[0][1] * s;
                 }
-                car.phys.vel[2] = 0;
+                car.phys.vel[2] = 0.0f;
                 car.phys.ang_vel[0] = 0.0f;
                 car.phys.ang_vel[1] = 0.0f;
                 car.phys.ang_vel[2] = 0.0f;
-                car.is_on_ground = true;
             } else {
                 math::euler_to_mat3(rand_pitch(rng), rand_yaw(rng), rand_roll(rng), car.phys.rot_mat);
                 if (rand_car_speed_) {
@@ -98,7 +93,6 @@ public:
                     car.phys.vel[1] = dir[1] * s;
                     car.phys.vel[2] = dir[2] * s;
                 }
-                car.is_on_ground = false;
             }
 
             std::uniform_real_distribution<float> rand_boost(0.0f, 100.0f);
@@ -115,8 +109,9 @@ public:
     }
 };
 
-std::unique_ptr<StateSetter> create_random_state_setter(bool rand_ball_speed, bool rand_car_speed, bool cars_on_ground) {
+std::unique_ptr<StateSetter> create_random_state_setter(bool rand_ball_speed, bool rand_car_speed,
+                                                        bool cars_on_ground) {
     return std::make_unique<RandomStateSetter>(rand_ball_speed, rand_car_speed, cars_on_ground);
 }
 
-} // namespace buta_ppo::state 
+} // namespace buta_ppo::state
