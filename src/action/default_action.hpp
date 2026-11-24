@@ -1,10 +1,4 @@
 // buta-ppo/src/action/default_action.hpp
-
-/*
-*   Implementation is based off of actions used in GigaLearn.
-*
-*/
-
 #pragma once
 
 #include "buta_ppo/ffi.h"
@@ -14,6 +8,13 @@
 
 namespace buta_ppo::action {
 
+/**
+ * @brief The policy's discrete actions: a table of 90 car controls (ground actions first, then air), and a mask of
+ * the ones that make sense for a car's state. Based on GigaLearn's action set.
+ *
+ * Models are trained against this exact table. A change to its size stops old models from loading, and other
+ * changes go unnoticed, so retrain after editing it (see docs/deploying.md).
+ */
 class DefaultAction {
 private:
     static constexpr size_t ACTION_SPACE_SIZE = 90;
@@ -27,22 +28,11 @@ private:
 public:
     DefaultAction();
 
-    /**
-     * @brief Retrieves the physical CarControls for a given discrete index.
-     * 
-     * @param action_index The index into the discrete action space for what action to perform.
-     * @return ffi::CarControls The translated car controls of that action.
-     */
+    // The car controls of action `action_index`.
     [[nodiscard]] ffi::CarControls get_action(size_t action_index) const;
 
-    /**
-     * @brief Writes a validity mask (1.0f for valid, 0.0f for invalid) into out_mask. 
-     * 
-     * NOTE: Must have ACTION_SPACE_SIZE space.
-     * 
-     * @param car_state The state of the car to get the action mask for.
-     * @param out_mask The pointer to where to write the action mask.
-     */
+    // Writes 1 for each action the car can take in its current state and 0 for the rest. `out_mask` holds
+    // ACTION_SPACE_SIZE floats.
     void get_action_mask(const ffi::CarState& car_state, float* out_mask) const;
 
     [[nodiscard]] constexpr size_t get_action_space_size() const { return ACTION_SPACE_SIZE; }

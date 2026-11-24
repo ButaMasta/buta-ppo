@@ -1,9 +1,4 @@
 // buta-ppo/src/action/default_action.cpp
-
-/*
-*   Implementation is entirely based off of actions used in GigaLearn.
-*/
-
 #include "default_action.hpp"
 
 #include <stdexcept>
@@ -12,11 +7,6 @@
 namespace buta_ppo::action {
 
 DefaultAction::DefaultAction() {
-    ground_mask_.fill(false);
-    air_mask_.fill(false);
-    jump_mask_.fill(false);
-    boost_mask_.fill(false);
-
     size_t idx = 0;
     const float throttles[] = {-1.0f, 0.0f, 1.0f};
     const float steers[]    = {-1.0f, 0.0f, 1.0f};
@@ -27,7 +17,7 @@ DefaultAction::DefaultAction() {
         for (float steer : steers) {
             for (bool boost : booleans) {
                 for (bool handbrake : booleans) {
-                    // Prevent useless throttle when boosting.
+                    // Boosting means full throttle, so skip boost with the other throttles.
                     if (boost && throttle != 1.0f) continue;
 
                     ffi::CarControls action{};
@@ -60,7 +50,7 @@ DefaultAction::DefaultAction() {
                     for (bool boost : booleans) {
                         // Only need roll for sideflip.
                         if (jump && yaw != 0.0f) continue;
-                        
+
                         // Duplicate with ground.
                         if (pitch == 0.0f && roll == 0.0f && !jump) continue;
 
@@ -94,24 +84,16 @@ DefaultAction::DefaultAction() {
     // Precompute Masks.
     for (size_t i = 0; i < ACTION_SPACE_SIZE; ++i) {
         const auto& action = actions_table_[i];
+        const bool is_ground = i < num_ground_actions;
 
-        if (action.jump) jump_mask_[i] = true;
-        if (action.boost) boost_mask_[i] = true;
+        ground_mask_[i] = is_ground;
+        jump_mask_[i] = action.jump;
+        boost_mask_[i] = action.boost;
 
-        if (i < num_ground_actions) {
-            ground_mask_[i] = true;
-        }
-
-        if (i >= num_ground_actions && !action.jump) {
-            air_mask_[i] = true;
-        }
-
-        // Ground actions that are also valid in the air.
-        if (i < num_ground_actions && 
-            action.throttle == (action.boost ? 1.0f : 0.0f) && 
-            (action.yaw != 0.0f) == action.handbrake) {
-            air_mask_[i] = true;
-        }
+        // Air actions without a jump, and ground actions that are also valid in the air.
+        const bool ground_valid_in_air = action.throttle == (action.boost ? 1.0f : 0.0f) &&
+                                         (action.yaw != 0.0f) == action.handbrake;
+        air_mask_[i] = is_ground ? ground_valid_in_air : !action.jump;
     }
 }
 
@@ -120,15 +102,14 @@ ffi::CarControls DefaultAction::get_action(size_t action_index) const {
 }
 
 void DefaultAction::get_action_mask(const ffi::CarState& car_state, float* out_mask) const {
-    bool has_boost = car_state.boost > 0.0f;
-    
-    // Check if the car's local Z (Up) vector is pointing sharply downward (-Z). Substitute for world contact normal.
-    bool is_turtled = (!car_state.is_on_ground) && 
-                      (car_state.phys.rot_mat[2][2] < -0.2f) && 
-                      (car_state.phys.pos[2] < 50.0f);
-    
-    // Check if a jump/flip is possible.
-    bool can_jump = car_state.has_flip_or_jump || is_turtled;
+    const bool has_boost = car_state.boost > 0.0f;
+
+    // On its roof: upside down, low, and without wheel contact. The arena state has no contact normal, so it's read
+    // from the up vector and height.
+    const bool is_turtled = (!car_state.is_on_ground) &&
+                            (car_state.phys.rot_mat[2][2] < -0.2f) &&
+                            (car_state.phys.pos[2] < 50.0f);
+    const bool can_jump = car_state.has_flip_or_jump || is_turtled;
 
     for (size_t i = 0; i < ACTION_SPACE_SIZE; ++i) {
         bool valid = car_state.is_on_ground ? ground_mask_[i] : air_mask_[i];
