@@ -58,7 +58,7 @@ New `.cpp` files must be added to the explicit source list in `CMakeLists.txt`.
 
 ## Arena State Reference
 
-Rewards, metrics, and state setters all read the game through `ffi::ArenaState` (declared in `include/buta_ppo/ffi.h`). It holds the world state after the current tick. It is never mirrored, so blue's goal is always at negative Y no matter which team an agent is on. Distances are in Unreal units (uu), velocities in uu/s, and angular velocities in rad/s. Index cars with `agent.car_id`.
+Rewards, metrics, and state setters all read the game through `ffi::ArenaState` (declared in `include/buta_ppo/ffi.h`). It holds the world state after the current tick. It is never mirrored, so blue's goal is always at negative Y no matter which team an agent is on. Distances are in Unreal units (uu), velocities in uu/s, and angular velocities in rad/s. Field sizes and max speeds, such as `SIDE_WALL_X` and `CAR_MAX_SPEED`, are in `util::game` (`src/util/game_constants.hpp`), named as in RLGym's `common_values`. Index cars with `agent.car_id`.
 
 | Field | Description |
 | --- | --- |
@@ -123,7 +123,7 @@ buta-ppo/
 │   ├── reward/              # Reward functions and the reward manager
 │   ├── rl/                  # Network, rollout buffer, trainer, optimizers, PFSP, evaluation, and the training runner
 │   ├── state/               # State setters for episode resets
-│   ├── util/                # Inline math and vector operations
+│   ├── util/                # Math and game constants, the worker thread pool, the TensorBoard writer, file helpers
 │   ├── bot_api.cpp          # Inference-only library used by the RLBot bot
 │   └── main.cpp             # Entry point and all training configuration
 ├── deploy.py                # Builds and packages the RLBot bot, for Linux or Windows
