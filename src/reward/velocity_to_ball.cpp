@@ -2,6 +2,7 @@
 #include "reward_manager.hpp"
 #include "rewards.hpp"
 #include "env/rocketsim_env.hpp"
+#include "util/game_constants.hpp"
 
 #include <cmath>
 #include <memory>
@@ -33,13 +34,12 @@ public:
         dir_z /= distance;
 
         // Magnitude of car's curr vel to ball.
-        float dot_product = (dir_x * car_phys.vel[0]) + 
-                            (dir_y * car_phys.vel[1]) + 
+        float dot_product = (dir_x * car_phys.vel[0]) +
+                            (dir_y * car_phys.vel[1]) +
                             (dir_z * car_phys.vel[2]);
 
         // Normalize by the car's max speed.
-        constexpr float CAR_MAX_SPEED = 2300.0f;
-        return dot_product / CAR_MAX_SPEED;
+        return dot_product / util::game::CAR_MAX_SPEED;
     }
 
     [[nodiscard]] std::unique_ptr<RewardFunction> clone() const override {
@@ -51,4 +51,4 @@ std::unique_ptr<RewardFunction> create_velocity_to_ball_reward() {
     return std::make_unique<VelocityToBallReward>();
 }
 
-} // namespace buta_ppo::reward 
+} // namespace buta_ppo::reward

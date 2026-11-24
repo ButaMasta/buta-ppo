@@ -1,11 +1,13 @@
 // buta-ppo/src/state/random_state.cpp
 #include "setters.hpp"
 #include "state_setter.hpp"
+#include "util/game_constants.hpp"
 #include "util/math_utils.hpp"
 #include "env/rocketsim_env.hpp"
 
 #include <memory>
 
+namespace game = buta_ppo::util::game;
 namespace math = buta_ppo::util::math;
 
 namespace buta_ppo::state {
@@ -30,7 +32,7 @@ public:
         ffi::reset_to_random_kickoff(arena, rng(), true);
         ffi::get_arena_state(arena, current_state);
 
-        // Values used here are known arena and sim constants.
+        // Clear of the walls and the ceiling.
         std::uniform_real_distribution<float> rand_x(-3500.0f, 3500.0f);
         std::uniform_real_distribution<float> rand_y(-4000.0f, 4000.0f);
         // 120 is a rough guess that safely fits a car at any rotation. The only downside is it misses valid states
@@ -67,12 +69,13 @@ public:
 
             car.phys.pos[0] = rand_x(rng);
             car.phys.pos[1] = rand_y(rng);
+            // 17 is a car's resting height on the floor.
             car.phys.pos[2] = cars_on_ground_ ? 17.0f : rand_z(rng);
 
             if (cars_on_ground_) {
                 math::euler_to_mat3(0.0f, rand_yaw(rng), 0.0f, car.phys.rot_mat);
                 if (rand_car_speed_) {
-                    std::uniform_real_distribution<float> speed(-2300.0f, 2300.0f);
+                    std::uniform_real_distribution<float> speed(-game::CAR_MAX_SPEED, game::CAR_MAX_SPEED);
                     float s = speed(rng);
 
                     car.phys.vel[0] = car.phys.rot_mat[0][0] * s;
@@ -87,7 +90,7 @@ public:
                 if (rand_car_speed_) {
                     float dir[3];
                     math::random_norm_vec(rng, dir);
-                    std::uniform_real_distribution<float> speed(0.0f, 2300.0f);
+                    std::uniform_real_distribution<float> speed(0.0f, game::CAR_MAX_SPEED);
                     float s = speed(rng);
                     car.phys.vel[0] = dir[0] * s;
                     car.phys.vel[1] = dir[1] * s;

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "buta_ppo/ffi.h"
+#include "util/game_constants.hpp"
 
 #include <vector>
 #include <cstdint>
@@ -47,10 +48,10 @@ public:
         17, 16, 19, 18, 21, 20, 22, 24, 23, 26, 25, 27
     };
 
-    static constexpr float POS_COEF_X = 1.0f / 4096.0f;
-    static constexpr float POS_COEF_Y = 1.0f / 6000.0f;
-    static constexpr float POS_COEF_Z = 1.0f / 2044.0f;
-    static constexpr float VEL_COEF = 1.0f / 6000.0f;
+    static constexpr float POS_COEF_X = 1.0f / util::game::SIDE_WALL_X;
+    static constexpr float POS_COEF_Y = 1.0f / util::game::BACK_NET_Y;
+    static constexpr float POS_COEF_Z = 1.0f / util::game::CEILING_Z;
+    static constexpr float VEL_COEF = 1.0f / util::game::BALL_MAX_SPEED;
     static constexpr float ANG_VEL_COEF = 1.0f / 6.0f;
     static constexpr float BOOST_COEF = 1.0f / 100.0f;
     static constexpr float DEMO_COEF = 1.0f / 3.0f;

@@ -1,6 +1,7 @@
 // buta-ppo/src/reward/velocity_ball_to_goal.cpp
 #include "reward_manager.hpp"
 #include "rewards.hpp"
+#include "util/game_constants.hpp"
 
 #include <cmath>
 #include <memory>
@@ -15,11 +16,11 @@ public:
     float get_team_reward(ffi::Team team, const ffi::ArenaState& state, const ffi::ArenaState& /*prev_state*/) override {
         const auto& ball_phys = state.ball.phys;
 
-        // Aim at the back of the net rather than the goal line, so the direction stays stable when the ball is close to the goal.
-        constexpr float GOAL_BACK_Y = 6000.0f;
-        constexpr float GOAL_CENTER_Z = 642.775f / 2.0f;
+        // Aim at the back of the net rather than the goal line, so the direction stays stable when the ball is close to
+        // the goal.
+        constexpr float GOAL_CENTER_Z = util::game::GOAL_HEIGHT / 2.0f;
         // Blue attacks orange's net (positive Y).
-        const float goal_y = team == ffi::Team::Blue ? GOAL_BACK_Y : -GOAL_BACK_Y;
+        const float goal_y = team == ffi::Team::Blue ? util::game::BACK_NET_Y : -util::game::BACK_NET_Y;
 
         // Dir to goal.
         float dir_x = 0.0f - ball_phys.pos[0];
@@ -42,8 +43,7 @@ public:
                             (dir_z * ball_phys.vel[2]);
 
         // Normalize by the ball's max speed.
-        constexpr float BALL_MAX_SPEED = 6000.0f;
-        return dot_product / BALL_MAX_SPEED;
+        return dot_product / util::game::BALL_MAX_SPEED;
     }
 
     [[nodiscard]] std::unique_ptr<RewardFunction> clone() const override {
