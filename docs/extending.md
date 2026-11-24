@@ -50,7 +50,7 @@ public:
 };
 ```
 
-**State Setters:** Subclass `state::StateSetter` and implement `apply(arena, current_state, agents, rng)` and `clone()`. Add a factory function to `src/state/setters.hpp`.
+**State Setters:** Subclass `state::StateSetter` and implement `apply(arena, current_state, agents, rng)` and `clone()`. Add a factory function to `src/state/setters.hpp`. When the factory would take several arguments that read unclearly at the call site (such as a row of `bool`s), give it an options struct instead, as `create_random_state_setter` takes `RandomStateOptions`.
 
 New `.cpp` files must be added to the explicit source list in `CMakeLists.txt`.
 

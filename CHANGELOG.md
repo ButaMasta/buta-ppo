@@ -3,6 +3,9 @@
     - It runs when the Actions variable `BUILD_CI` is `true`, which replaces `BOT_CI` and `TRAINING_CI`, or when started by hand.
     - It now also runs for changes to `src/main.cpp`, which the training builds compile, and to anything in `.github/workflows/`. Changes to the docs alone still don't run it.
     - Non-breaking. A fork or copy that turned on `BOT_CI` or `TRAINING_CI` sets `BUILD_CI` instead.
+2. `create_random_state_setter` now takes a `RandomStateOptions` struct instead of three `bool`s, so a config says what it randomizes, e.g. `create_random_state_setter({.cars_on_ground = true})`. See [Configuration](docs/configuration.md).
+    - The fields are `random_ball_speed`, `random_car_speed` and `cars_on_ground`, with the same meanings as the old arguments. The defaults (`true`, `true`, `false`) are fully random.
+    - Breaking for configs that call it. `create_random_state_setter(a, b, c)` becomes `create_random_state_setter({.random_ball_speed = a, .random_car_speed = b, .cars_on_ground = c})`. The states it sets are unchanged.
 
 ### Releases
 #### 0.4.0

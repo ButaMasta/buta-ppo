@@ -14,13 +14,10 @@ namespace buta_ppo::state {
 
 class RandomStateSetter : public StateSetter {
 private:
-    bool rand_ball_speed_;
-    bool rand_car_speed_;
-    bool cars_on_ground_;
+    RandomStateOptions options_;
 
 public:
-    RandomStateSetter(bool rand_ball_speed, bool rand_car_speed, bool cars_on_ground)
-        : rand_ball_speed_(rand_ball_speed), rand_car_speed_(rand_car_speed), cars_on_ground_(cars_on_ground) {}
+    explicit RandomStateSetter(RandomStateOptions options) : options_(options) {}
 
     void apply(
         const ffi::ArenaPtr& arena,
@@ -47,7 +44,7 @@ public:
         current_state.ball.phys.pos[1] = rand_y(rng);
         current_state.ball.phys.pos[2] = rand_z(rng);
 
-        if (rand_ball_speed_) {
+        if (options_.random_ball_speed) {
             float dir[3];
             math::random_norm_vec(rng, dir);
             std::uniform_real_distribution<float> speed(0.0f, 4000.0f);
@@ -70,11 +67,11 @@ public:
             car.phys.pos[0] = rand_x(rng);
             car.phys.pos[1] = rand_y(rng);
             // 17 is a car's resting height on the floor.
-            car.phys.pos[2] = cars_on_ground_ ? 17.0f : rand_z(rng);
+            car.phys.pos[2] = options_.cars_on_ground ? 17.0f : rand_z(rng);
 
-            if (cars_on_ground_) {
+            if (options_.cars_on_ground) {
                 math::euler_to_mat3(0.0f, rand_yaw(rng), 0.0f, car.phys.rot_mat);
-                if (rand_car_speed_) {
+                if (options_.random_car_speed) {
                     std::uniform_real_distribution<float> speed(-game::CAR_MAX_SPEED, game::CAR_MAX_SPEED);
                     float s = speed(rng);
 
@@ -87,7 +84,7 @@ public:
                 car.phys.ang_vel[2] = 0.0f;
             } else {
                 math::euler_to_mat3(rand_pitch(rng), rand_yaw(rng), rand_roll(rng), car.phys.rot_mat);
-                if (rand_car_speed_) {
+                if (options_.random_car_speed) {
                     float dir[3];
                     math::random_norm_vec(rng, dir);
                     std::uniform_real_distribution<float> speed(0.0f, game::CAR_MAX_SPEED);
@@ -112,9 +109,8 @@ public:
     }
 };
 
-std::unique_ptr<StateSetter> create_random_state_setter(bool rand_ball_speed, bool rand_car_speed,
-                                                        bool cars_on_ground) {
-    return std::make_unique<RandomStateSetter>(rand_ball_speed, rand_car_speed, cars_on_ground);
+std::unique_ptr<StateSetter> create_random_state_setter(RandomStateOptions options) {
+    return std::make_unique<RandomStateSetter>(options);
 }
 
 } // namespace buta_ppo::state

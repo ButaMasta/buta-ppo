@@ -60,8 +60,8 @@ int main() {
 
     config.setter_distributions = {
         {create_default_kickoff_setter(), 0.30f},
-        {create_random_state_setter(true, true, true), 0.35f},
-        {create_random_state_setter(true, true, false), 0.35f}
+        {create_random_state_setter({.cars_on_ground = true}), 0.35f},
+        {create_random_state_setter(), 0.35f}
     };
 
     // Besides a goal, episodes end when no car touches the ball for this long, or once they last this long.

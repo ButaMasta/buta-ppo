@@ -15,9 +15,9 @@ config.max_players_per_team = 2;
 
 // How episodes start, each with a weight.
 config.setter_distributions = {
-    {create_default_kickoff_setter(), 0.30f},               // Regular kickoffs at 30%.
-    {create_random_state_setter(true, true, true), 0.35f},  // Random, with cars on the ground, at 35%.
-    {create_random_state_setter(true, true, false), 0.35f}  // Fully random at 35%.
+    {create_default_kickoff_setter(), 0.30f},                       // Regular kickoffs at 30%.
+    {create_random_state_setter({.cars_on_ground = true}), 0.35f},  // Random, with cars on the ground, at 35%.
+    {create_random_state_setter(), 0.35f}                           // Fully random at 35%.
 };
 
 // Besides a goal, episodes end after this long without a touch, or once they last this long. 0 turns a limit off.
