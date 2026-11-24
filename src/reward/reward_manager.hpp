@@ -156,11 +156,8 @@ struct RewardTickValues {
     std::vector<std::array<float, MAX_CARS>> values;
 };
 
-/**
- * @brief Computes, weights and transforms an env's rewards, and accumulates their telemetry.
- *
- * Each step is `begin_step`, then `accumulate_tick` once per sim tick, then `end_step`.
- */
+// Computes, weights and transforms an env's rewards, and accumulates their telemetry.
+// Each step is `begin_step`, then `accumulate_tick` once per sim tick, then `end_step`.
 class RewardManager {
 private:
     std::vector<RewardEntry> rewards_;

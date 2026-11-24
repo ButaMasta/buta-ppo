@@ -11,11 +11,11 @@ namespace buta_ppo::metric {
 class InAirRatioMetric : public MetricFunction {
 public:
     std::optional<double> get_metric(
-        const env::AgentMeta& agent, 
+        const env::AgentMeta& agent,
         const ffi::ArenaState& current_state,
         const ffi::ArenaState& /* previous_state */
     ) const override {
-        return current_state.cars[agent.car_id].is_on_ground ? 0.0f : 1.0f;
+        return current_state.cars[agent.car_id].is_on_ground ? 0.0 : 1.0;
     }
 
     [[nodiscard]] std::unique_ptr<MetricFunction> clone() const override {
