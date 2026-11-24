@@ -11,21 +11,20 @@
 #include "external/external_bot.hpp"
 
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
-#include <unordered_map>
-#include <vector>
-#include <cstdint>
 #include <random>
 #include <string>
-#include <cstddef>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace buta_ppo::env {
 
-/**
- * @brief Struct housing the result of resetting the env.
- */
+// Every agent's obs and action mask after a reset, back to back. These are the env's own buffers, overwritten by the
+// next reset or step.
 struct ResetResult {
     const std::vector<float>& observations;
     const std::vector<float>& action_masks;
@@ -39,40 +38,38 @@ struct BallCostCounts {
     uint64_t repredictions = 0; // Full ball predictions, mostly after touches.
 };
 
-/**
- * @brief Struct housing the result of a step.
- * 
- */
+// What a step produced. The vectors are the env's own buffers (one entry or row per agent, back to back), overwritten
+// by the next reset or step.
 struct StepResult {
-    // Every agent's observations.
     const std::vector<float>& observations;
-    // Every agent's action_masks.
     const std::vector<float>& action_masks;
-    // Every agent's accumulated rewards.
+    // Each agent's reward for the step: summed over its ticks, weighted, with the reward options applied.
     const std::vector<float>& rewards;
-    // If a terminal state was triggered.
+    // A goal ended the episode.
     bool is_terminated;
-    // If blue scored the goal that terminated the episode. Only meaningful when `is_terminated`.
+    // Blue scored that goal. Only meaningful when `is_terminated`.
     bool blue_scored;
-    // If a truncation state was triggered.
+    // A limit in `EpisodeLimits` cut the episode short.
     bool is_truncated;
-    // If the truncation was from no car touching the ball for too long, rather than the match time limit.
-    // Only meaningful when `is_truncated`.
+    // It was the no-touch limit, not the time limit. Only meaningful when `is_truncated`.
     bool no_touch_truncated;
-    // Ticks elapsed this step. Can be lower if a terminal/truncation state was triggered.
+    // Ticks played: `ticks_per_step`, unless the episode ended partway.
     int ticks_elapsed;
 };
 
-/**
- * @brief Helper struct to consolodate agent info that is needed in numerous locations.
- */
+// A car in the match: its index into `ArenaState::cars`, and its team.
 struct AgentMeta {
     uint32_t car_id;
     ffi::Team team;
 };
 
 /**
- * @brief Core wrapper managing simulation execution, buffer allocation, and state capture.
+ * @brief One match in RocketSim: resets it with the state setters, plays `ticks_per_step` physics ticks per action,
+ * and builds each car's reward, obs and action mask. Cars driven by an external bot (Nexto) play themselves and ignore
+ * the actions given for them.
+ *
+ * Training steps it with `reset` and `step`. Evaluation plays external bots in lockstep (`lockstep_*`), so their
+ * inference can be batched across envs.
  */
 class RocketSimEnv {
 private:
@@ -116,9 +113,7 @@ private:
     int64_t render_schedule_ticks_ = 0;
     bool heavy_workload_ = false; // Benchmark only, see `set_heavy_workload`.
 
-    /**
-     * @brief An external bot and the agents it drives, with scratch for batching their inference.
-     */
+    // An external bot and the agents it drives, with scratch for batching their inference.
     struct ExternalGroup {
         std::shared_ptr<external::ExternalBot> bot;
         std::vector<size_t> agents;
@@ -150,7 +145,8 @@ private:
     static constexpr int JOIN_WINDOW_TICKS = 120;
     bool kickoff_pause_ = false;     // RLBot's `is_kickoff_pause`, for the external bots.
     bool external_started_ = false;  // Whether the external bots have played an episode yet.
-    // Per agent: packets an external bot still waits before it joins and starts getting them. Only before the first episode.
+    // Per agent: packets an external bot still waits before it joins and starts getting them. Only before the first
+    // episode.
     std::vector<int> join_ticks_;
 
     // The frozen packets the external bots get before the episode's first tick, set up by `begin_frozen_packets`.
@@ -158,68 +154,44 @@ private:
     int join_packets_left_ = 0; // Of those, the first ones are the join window.
     bool frozen_kickoff_ = false;
 
-    /**
-     * @brief Plays the external bots through what they'd get before the episode's first tick in game: the frozen
-     * countdown if it's a kickoff, and before the first episode, frozen ticks in which each joins at its own random tick.
-     */
+    // Plays the external bots through what they'd get before the episode's first tick in game: the frozen countdown if
+    // it's a kickoff, and before the first episode, frozen ticks in which each joins at its own random tick.
     void start_external_episode();
 
-    /**
-     * @brief Sets up the frozen packets `start_external_episode` plays: draws the join ticks before the first
-     * episode, and counts the join window and, at a kickoff, the countdown.
-     */
+    // Sets up the frozen packets `start_external_episode` plays: draws the join ticks before the first episode, and
+    // counts the join window and, at a kickoff, the countdown.
     void begin_frozen_packets();
 
-    /**
-     * @brief Bookkeeping after each frozen packet: the join window's countdown to each bot's join, and "go" (the
-     * kickoff pause starts) after the last one.
-     */
+    // Bookkeeping after each frozen packet: the join window's countdown to each bot's join, and "go" (the kickoff pause
+    // starts) after the last one.
     void end_frozen_packet();
 
-    /**
-     * @brief Gives every joined external controller the current packet, decides for those that want it, and gets their
-     * controls.
-     *
-     * @param apply_controls Whether to set the controls on the cars. Off while the cars are frozen.
-     */
+    // Gives every joined external controller the current packet, decides for those that want it, and gets their
+    // controls, setting them on the cars if `apply_controls` (off while the cars are frozen).
     void run_external_packet(bool apply_controls);
 
-    /**
-     * @brief Gets a decision for every external controller that wants one, batched per bot.
-     */
+    // Gets a decision for every external controller that wants one, batched per bot.
     void decide_external();
 
-    /**
-     * @brief Lockstep play's first half of a packet: gives every joined controller the packet, and asks for the
-     * decisions of those that want one, building their obs into their group's buffers.
-     */
+    // Lockstep play's first half of a packet: gives every joined controller the packet, and asks for the decisions of
+    // those that want one, building their obs into their group's buffers.
     void request_external_decisions();
 
-    /**
-     * @brief Sets every pending decision, from the groups' decisions, in the order they were asked for.
-     */
+    // Sets every pending decision, from the groups' decisions, in the order they were asked for.
     void set_pending_decisions();
 
-    /**
-     * @brief Gets every joined controller's controls for the packet, setting them on the cars if `apply_controls`.
-     */
+    // Gets every joined controller's controls for the packet, setting them on the cars if `apply_controls`.
     void tick_external(bool apply_controls);
 
-    /**
-     * @brief Sets the lockstep window from the controllers, and sizes the groups' buffers for a window's decisions.
-     */
+    // Sets the lockstep window from the controllers, and sizes the groups' buffers for a window's decisions.
     void size_lockstep_buffers();
 
-    /**
-     * @brief Whether the agent is driven by an external bot that has joined the match.
-     */
+    // Whether the agent is driven by an external bot that has joined the match.
     [[nodiscard]] bool external_joined(size_t agent) const {
         return controllers_[agent] && (join_ticks_.empty() || join_ticks_[agent] == 0);
     }
 
-    /**
-     * @brief What a step has seen so far, tick by tick.
-     */
+    // What a step has seen so far, tick by tick.
     struct StepProgress {
         int ticks_elapsed = 0;
         bool terminated = false;
@@ -230,49 +202,30 @@ private:
     StepProgress lockstep_progress_; // The step `lockstep_ticks` is playing.
     int lockstep_tick_ = 0;
 
-    /**
-     * @brief Sets the policy agents' controls from their actions. External agents set their own.
-     */
+    // Sets the policy agents' controls from their actions. External agents set their own.
     void apply_actions(const int* actions);
 
-    /**
-     * @brief Puts the arena in a new episode's start state and resets the episode's counters and managers.
-     */
+    // Puts the arena in a new episode's start state and resets the episode's counters and managers.
     void reset_episode_state();
 
-    /**
-     * @brief Steps the arena one tick, after the controls are set: rewards, metrics, touches, and whether the episode
-     * ended on this tick, recorded in `progress`. Returns true when it ended.
-     */
+    // Steps the arena one tick, after the controls are set: rewards, metrics, touches, and whether the episode ended on
+    // this tick, recorded in `progress`. Returns true when it ended.
     bool advance_tick(int tick, StepProgress& progress);
 
-    /**
-     * @brief Render only: waits until the tick just played is due in real time, 1/120 s after the one before it.
-     */
+    // Waits until the tick just played is due in real time, 1/120 s after the one before it. Render only.
     void pace_render_tick();
 
-    /**
-     * @brief Builds every agent's obs and action mask from the current state.
-     */
+    // Builds every agent's obs and action mask from the current state.
     void build_all_obs();
 
-    /**
-     * @brief Ends a step: applies the reward options and builds the obs.
-     */
+    // Ends a step: applies the reward options and builds the obs.
     [[nodiscard]] StepResult finish_step(const StepProgress& progress);
 
-    /**
-     * @brief Controls for a scripted car that chases the ball, used by the benchmark's heavy workload.
-     */
+    // Controls for a scripted car that chases the ball, used by the benchmark's heavy workload.
     [[nodiscard]] ffi::CarControls chaser_controls(const ffi::CarState& car) const;
 
-    /**
-     * @brief Wrapper method to grab the car controls for an action given by the action parser in this env.
-     * 
-     * @param action_idx The action parser's discrete action lookup table idx.
-     * @return ffi::CarControls The decoded car controls for this action.
-     */
-    ffi::CarControls decode_action(size_t action_idx);
+    // Adds a car for `team` and grows the per-agent buffers. Constructor only.
+    uint32_t add_agent(ffi::Team team);
 
 public:
     explicit RocketSimEnv(
@@ -289,19 +242,8 @@ public:
         const std::vector<external::ExternalSide>& external_sides = {}
     );
 
-    /**
-     * @brief Add an agent to the env.
-     * 
-     * @param team The team to assign them.
-     * @return The agent's ID.
-     */
-    uint32_t add_agent(ffi::Team team);
-
-    /**
-     * @brief Reset the episode.
-     * 
-     * @return The result of the reset in the new arena state.
-     */
+    // Starts a new episode from a state setter. With external bots, first plays them through the frozen packets before
+    // it (the kickoff countdown, and the join window before the first episode).
     [[nodiscard]] ResetResult reset();
 
     /**
@@ -316,12 +258,8 @@ public:
      */
     [[nodiscard]] uint8_t take_vis_actions() { return ffi::take_vis_actions(arena_); }
 
-    /**
-     * @brief Step environment and update obs and reward buffers for collection.
-     * 
-     * @param actions Pointer to the actions to be taken in this step for the agents.
-     * @return The result of the step.
-     */
+    // Plays `actions[i]` for agent i (entries for external cars are ignored) for `ticks_per_step` ticks, or until the
+    // episode ends. It doesn't reset itself: call `reset` after an episode ends.
     [[nodiscard]] StepResult step(const int* actions);
 
     /**
@@ -391,9 +329,6 @@ public:
      */
     void set_metric_sampling(size_t rank, size_t group_size, float default_share);
 
-    /**
-     * @brief How many metric entries this env computes.
-     */
     [[nodiscard]] size_t active_metric_count() const { return metric_manager_.active_count(); }
 
     /**
@@ -421,24 +356,22 @@ public:
         return { std::exchange(touch_ticks_, 0), obs_builder_.take_repredictions() };
     }
 
-    /**
-     * @brief Update the internal reward manager's telemetry.
-     */
+    // Publish the totals accumulated since the last call.
     void update_reward_telemetry() {
         reward_manager_.update_telemetry();
     }
-
-    /**
-     * @brief Update the internal metric manager's telemetry.
-     */
     void update_metric_telemetry() {
         metric_manager_.update_telemetry();
     }
 
-    [[nodiscard]] const std::unordered_map<std::string, reward::RewardTotals>& get_reward_telemetry() const { return reward_manager_.get_telemetry(); }
-    [[nodiscard]] const std::unordered_map<std::string, metric::MetricTotals>& get_metric_telemetry() const { return metric_manager_.get_telemetry(); }
+    [[nodiscard]] const std::unordered_map<std::string, reward::RewardTotals>& get_reward_telemetry() const {
+        return reward_manager_.get_telemetry();
+    }
+    [[nodiscard]] const std::unordered_map<std::string, metric::MetricTotals>& get_metric_telemetry() const {
+        return metric_manager_.get_telemetry();
+    }
     [[nodiscard]] size_t get_obs_size() const { return single_obs_size_; }
     [[nodiscard]] size_t get_action_space_size() const { return action_space_size_; }
 };
 
-}; // namespace buta_ppo::env
+} // namespace buta_ppo::env

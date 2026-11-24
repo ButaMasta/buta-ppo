@@ -4,25 +4,23 @@
 #include "platform/timing.hpp"
 
 #include <algorithm>
-#include <cstdint>
-#include <cmath>
-#include <iterator>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
 
-using namespace buta_ppo::reward;
-
 namespace buta_ppo::env {
 
 RocketSimEnv::RocketSimEnv(
-    const std::vector<ffi::Team>& match_layout, 
-    const std::vector<state::StateSetterDistribution>& setters, 
+    const std::vector<ffi::Team>& match_layout,
+    const std::vector<state::StateSetterDistribution>& setters,
     const std::vector<reward::RewardEntry>& rewards,
     const std::vector<metric::MetricEntry>& metrics,
     int ticks_per_step, const EpisodeLimits& limits, size_t max_players_per_team,
-    uint32_t seed, 
+    uint32_t seed,
     bool render,
     std::optional<ffi::Team> opponent_team,
     const std::vector<external::ExternalSide>& external_sides
@@ -31,13 +29,14 @@ RocketSimEnv::RocketSimEnv(
     rng_(seed),
     ticks_per_step_(ticks_per_step),
     limits_(limits),
-    obs_builder_(max_players_per_team, ticks_per_step, seed), 
+    obs_builder_(max_players_per_team, ticks_per_step, seed),
     render_(render) {
 
     // The FFI arena state has a fixed number of car slots, shared by both teams.
     constexpr size_t max_cars = std::extent_v<decltype(ffi::ArenaState::cars)>;
     if (max_players_per_team > max_cars / 2) {
-        throw std::invalid_argument("RocketSimEnv: max_players_per_team can be at most " + std::to_string(max_cars / 2) + ".");
+        throw std::invalid_argument("RocketSimEnv: max_players_per_team can be at most " +
+                                    std::to_string(max_cars / 2) + ".");
     }
 
     if (setters_.empty()) {
@@ -66,7 +65,8 @@ RocketSimEnv::RocketSimEnv(
     action_space_size_ = action_parser_.get_action_space_size();
 
     // Fill teams.
-    const size_t blue_count = static_cast<size_t>(std::count(match_layout.begin(), match_layout.end(), ffi::Team::Blue));
+    const size_t blue_count =
+        static_cast<size_t>(std::count(match_layout.begin(), match_layout.end(), ffi::Team::Blue));
     if (blue_count > max_players_per_team || match_layout.size() - blue_count > max_players_per_team) {
         throw std::invalid_argument("RocketSimEnv: match layout has a team larger than max_players_per_team.");
     }
@@ -184,8 +184,8 @@ void RocketSimEnv::reset_episode_state() {
     }
     const size_t chosen_idx = setter_selector_(rng_);
     setters_[chosen_idx].setter->apply(arena_, arena_state_, agents_, rng_);
-    // The setter teleported the cars and the ball. Once all are placed, the old contacts are dropped and the state is read
-    // back with each car's grounding at its new pose, so the first obs sees it.
+    // The setter teleported the cars and the ball. Once all are placed, the old contacts are dropped and the state is
+    // read back with each car's grounding at its new pose, so the first obs sees it.
     ffi::settle_contacts(arena_, arena_state_);
     ticks_since_last_touch_ = 0;
     match_ticks_ = 0;
@@ -204,7 +204,7 @@ void RocketSimEnv::apply_actions(const int* actions) {
         if (heavy_workload_) [[unlikely]] {
             controls = chaser_controls(arena_state_.cars[agents_[i].car_id]);
         } else {
-            controls = decode_action(actions[i]);
+            controls = action_parser_.get_action(static_cast<size_t>(actions[i]));
 
             // Invert necessary controls if the state was X-mirrored.
             if (agent_x_inverted_[i]) {
@@ -222,6 +222,7 @@ bool RocketSimEnv::advance_tick(int tick, StepProgress& progress) {
     ffi::step_arena(arena_);
     ffi::get_arena_state(arena_, arena_state_);
 
+    // Real time in the viewer: one tick is 1/120 s.
     if (render_) [[unlikely]] {
         pace_render_tick();
     }
@@ -229,21 +230,21 @@ bool RocketSimEnv::advance_tick(int tick, StepProgress& progress) {
     // Accumulate rewards and metrics. Rewards also update their previous state.
     reward_manager_.accumulate_tick(agents_, arena_state_);
     for (size_t a = 0; a < agents_.size(); a++) {
-        // opponent_team_ is an optional only set by pfsp envs. If it is not set then this evaluates to true.
+        // PFSP envs leave the past policy's team out of the metrics. Without one, every agent is measured.
         const bool track_telemetry = agents_[a].team != opponent_team_;
         metric_manager_.calculate_metrics(agents_[a], arena_state_, track_telemetry, &reward_manager_.tick_values());
     }
     metric_manager_.update_previous_state(arena_state_);
 
-    // Reset touch counter if any car hit the ball or increment it.
-    if (std::any_of(std::begin(arena_state_.events.car_hit_ball), std::end(arena_state_.events.car_hit_ball), [](bool v) { return v; })) {
+    // Any touch restarts the no-touch count and ends the kickoff pause.
+    const auto& hit_ball = arena_state_.events.car_hit_ball;
+    if (std::any_of(std::begin(hit_ball), std::end(hit_ball), [](bool v) { return v; })) {
         ticks_since_last_touch_ = 0;
         ++touch_ticks_;
         kickoff_pause_ = false;
     } else {
         ++ticks_since_last_touch_;
     }
-    // Increment match ticks.
     ++match_ticks_;
 
     // Terminal state: Goal.
@@ -407,7 +408,8 @@ void RocketSimEnv::request_external_decisions() {
         for (const size_t agent : group.agents) {
             if (!external_joined(agent) || !controllers_[agent]->wants_decision()) continue;
             if (group.pending == group.max_pending) {
-                throw std::logic_error("RocketSimEnv: an external bot asked for more decisions than its decision_interval allows.");
+                throw std::logic_error(
+                    "RocketSimEnv: an external bot asked for more decisions than its decision_interval allows.");
             }
             controllers_[agent]->build_obs(arena_state_, group.obs.data() + group.pending * obs_size);
             controllers_[agent]->request_decision();
@@ -470,7 +472,8 @@ ffi::CarControls RocketSimEnv::chaser_controls(const ffi::CarState& car) const {
 
 void RocketSimEnv::set_external_bot(size_t group, std::shared_ptr<external::ExternalBot> bot) {
     ExternalGroup& g = external_groups_.at(group);
-    if (!bot || bot->obs_size(agents_.size()) != g.bot->obs_size(agents_.size()) || bot->decision_size() != g.bot->decision_size()) {
+    if (!bot || bot->obs_size(agents_.size()) != g.bot->obs_size(agents_.size()) ||
+        bot->decision_size() != g.bot->decision_size()) {
         throw std::invalid_argument("RocketSimEnv::set_external_bot needs a bot with the same obs and decision sizes.");
     }
     g.bot = std::move(bot);
@@ -478,6 +481,7 @@ void RocketSimEnv::set_external_bot(size_t group, std::shared_ptr<external::Exte
 
 void RocketSimEnv::start_external_episode() {
     begin_frozen_packets();
+    // Frozen packets aren't paced in render: nothing moves, and the visualizer shows nothing until play starts.
     while (frozen_packets_left_ > 0) {
         run_external_packet(false);
         end_frozen_packet();
@@ -490,7 +494,6 @@ void RocketSimEnv::begin_frozen_packets() {
     frozen_kickoff_ = ball.pos[0] == 0.0f && ball.pos[1] == 0.0f
                    && ball.vel[0] == 0.0f && ball.vel[1] == 0.0f && ball.vel[2] == 0.0f;
 
-    // Frozen packets aren't paced in render: nothing moves, and the visualizer shows nothing until play starts.
     kickoff_pause_ = false;
 
     // Each bot joins its first match at its own arbitrary tick, like a bot process starting up, which sets the phase of
@@ -558,8 +561,4 @@ void RocketSimEnv::decide_external() {
     }
 }
 
-ffi::CarControls RocketSimEnv::decode_action(size_t action_idx) {
-    return action_parser_.get_action(action_idx);
-}
-
-}; // namespace buta_ppo::env
+} // namespace buta_ppo::env
