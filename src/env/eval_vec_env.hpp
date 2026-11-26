@@ -14,14 +14,11 @@
 
 #include <torch/torch.h>
 
-// Forward declarations.
 namespace buta_ppo::env { class RocketSimEnv; struct StepResult; }
 
 namespace buta_ppo::env {
 
-/**
- * @brief How an evaluation game ended, from the learner's side.
- */
+// How an evaluation game ended for the learner.
 enum class GameOutcome : uint8_t {
     Unfinished,
     Win,
@@ -29,13 +26,8 @@ enum class GameOutcome : uint8_t {
     Draw, // The game cap ran out before a goal.
 };
 
-/**
- * @brief One evaluation game: the learner's team against an anchor's team, from a fixed start state.
- *
- * Either team can instead be played by an external bot, whose cars have no rows: the other team by `opponent_bot`
- * instead of an anchor network, and the learner's side by `learner_bot` (e.g. to calibrate one bot against another).
- * Outcomes are always the learner's side's.
- */
+// One evaluation game between the learner and an anchor, from a fixed start state. Either side can be played by an
+// external bot instead (`learner_bot`, `opponent_bot`), whose cars get no rows. Outcomes are always the learner's.
 struct EvalGame {
     size_t team_size = 1;
     // The anchor network that plays the other team. Unused when `opponent_bot` is set.
@@ -45,30 +37,23 @@ struct EvalGame {
     std::shared_ptr<external::ExternalBot> learner_bot;
     // Sets the start state. It should set the same state every time, e.g. `create_eval_kickoff_setter`.
     std::unique_ptr<state::StateSetter> setter;
-    // Seeds the env's random number generators (the obs builder's car slot shuffle) before every `reset`, so the game
-    // plays out the same each time given the same actions.
+    // Reseeds the env before every `reset`, so the game plays out the same each time given the same actions.
     uint32_t seed = 0;
 };
 
 /**
- * @brief Runs a fixed set of evaluation games in parallel, each game once from its start state to a goal or the cap.
+ * @brief Plays a fixed set of evaluation games in parallel, each from its start state to a goal or the cap.
  *
- * Unlike `VecEnv`, a finished game isn't reset: it stops and keeps its outcome until the next `reset`. Every game
- * keeps its rows in the batched buffers the whole time, so inference always runs on the same batch shape, and the
- * same games with the same actions always give the same results.
+ * Unlike `VecEnv`, a finished game isn't reset. It stops and keeps its outcome until the next `reset`, which can play
+ * just a range of the games. The same games with the same actions always give the same results.
  *
- * Learner rows come first, in game order, so they are rows [0, learner agents). Each anchor slot's rows follow, slot
- * by slot, in game order within a slot. Cars of external bots have no rows. Rewards and metrics aren't computed.
+ * Learner rows come first in game order, then each anchor slot's rows in game order. External bots' cars have no
+ * rows. A finished game keeps its rows, so a caller can run inference on only the running games
+ * (`game_learner_rows`, `game_anchor_rows`). Rewards and metrics aren't computed.
  *
- * `reset` plays a range of the games, e.g. the slots that hold an anchor when games are laid out slot by slot. Each
- * game's rows are `game_learner_rows` and `game_anchor_rows`, so a caller can run inference on just the games still
- * running.
- *
- * Games with an external bot play in lockstep (`RocketSimEnv`'s lockstep play), all games a round of a few packets at
- * a time: as many as the bots can wait for their decisions, so twice per step for Nexto. Between rounds, the decisions
- * every game's bots asked for are inferred together, per model and car count, through the bots'
- * `ExternalBatchRunner`s. They give the same games as each env running its bots itself. A range without them steps a
- * whole step at a time, as before.
+ * Games with an external bot play in lockstep, a few packets per round (two rounds per step for Nexto). Between
+ * rounds, every game's pending decisions are batched by model and car count and run through the bots'
+ * `ExternalBatchRunner`s. The games play out exactly as if each env ran its bots itself.
  */
 class EvalVecEnv {
 public:
@@ -103,9 +88,7 @@ public:
      */
     void reset(size_t begin, size_t end);
 
-    /**
-     * @brief Plays the first `num_games` games, in [1, game count]. All of them by default.
-     */
+    // Plays the first `num_games` games, or all of them.
     void reset(size_t num_games = SIZE_MAX) { reset(0, num_games); }
 
     /**
@@ -123,10 +106,7 @@ public:
 
     [[nodiscard]] bool all_done() const { return games_left_ == 0; }
     [[nodiscard]] size_t games_left() const { return games_left_; }
-    // The games the last `reset` started: [played_begin(), played_end()).
-    [[nodiscard]] size_t played_begin() const { return played_begin_; }
-    [[nodiscard]] size_t played_end() const { return played_end_; }
-    // The end of the played range, which is the number played when it starts at 0.
+    // The end of the last `reset`'s range, which is its game count when it started at 0.
     [[nodiscard]] size_t played_games() const { return played_end_; }
 
     // Each game's outcome, in the order the games were given.
@@ -135,11 +115,13 @@ public:
     [[nodiscard]] const std::vector<int>& game_ticks() const { return game_ticks_; }
 
     [[nodiscard]] RowRange learner_rows() const { return {0, learner_agents_}; }
-    // A game's learner rows and its anchor rows, contiguous, one per car of the team, or none for an external bot's team.
+    // A game's learner and anchor rows, one per car. None for a team played by an external bot.
     [[nodiscard]] RowRange game_learner_rows(size_t game) const {
         return {learner_rows_before_[game], learner_rows_before_[game + 1] - learner_rows_before_[game]};
     }
-    [[nodiscard]] RowRange game_anchor_rows(size_t game) const { return {anchor_row_begin_[game], anchor_row_count_[game]}; }
+    [[nodiscard]] RowRange game_anchor_rows(size_t game) const {
+        return {anchor_row_begin_[game], anchor_row_count_[game]};
+    }
     [[nodiscard]] RowRange anchor_rows(size_t slot) const { return anchor_rows_.at(slot); }
 
     // Batched CPU buffers (pinned), one row per agent. Their addresses never change.
@@ -162,9 +144,9 @@ private:
     size_t total_agents_ = 0;
     size_t learner_agents_ = 0;
     std::vector<RowRange> anchor_rows_;
-    // The learner rows of the games before each game, and of all games at the end, since they're in game order.
+    // Learner rows before each game, plus the total at the end. Game g's are [before[g], before[g + 1]).
     std::vector<size_t> learner_rows_before_;
-    // Each game's first anchor row and its anchor rows.
+    // Each game's first anchor row and anchor row count.
     std::vector<size_t> anchor_row_begin_;
     std::vector<size_t> anchor_row_count_;
 
@@ -180,6 +162,7 @@ private:
     // Written only by the worker stepping the env, read by the main thread between batches.
     std::vector<GameOutcome> outcomes_;
     std::vector<int> game_ticks_;
+
     size_t games_left_ = 0;
     size_t played_begin_ = 0;
     size_t played_end_ = 0;
@@ -187,33 +170,35 @@ private:
     int ticks_per_step_ = 0;
 
     // Lockstep play of the games with external bots.
-    std::vector<uint8_t> external_;        // Per env: whether it has an external bot.
-    bool range_external_ = false;          // Whether the played range has a game with one.
-    // Per env, written by the worker stepping it: frozen packets left before the first step, whether its step has
-    // ended, and whether it has begun a packet whose decisions aren't inferred yet.
+    std::vector<uint8_t> external_; // Per env, whether it has an external bot.
+    // Per env, whether the learner's side is a bot. If so, its external group comes before the opponent's.
+    std::vector<uint8_t> has_learner_bot_;
+    bool range_external_ = false; // Whether the played range has an external bot.
+    // Per env, written by its worker. Frozen packets left before the first step, whether its step has ended, and
+    // whether it has a packet waiting on inference.
     std::vector<int> frozen_left_;
     std::vector<uint8_t> step_done_;
     std::vector<uint8_t> needs_inference_;
-    int lockstep_tick_ = 0;                // The step's ticks played before this round, set before each batch.
-    int round_ticks_ = 1;                  // The ticks this round plays.
-    int window_ = 1;                       // The packets a round plays: the played games' shortest lockstep window.
-    std::vector<std::vector<size_t>> sized_decisions_; // Per env, per external group: the decisions per round its slot was sized for.
+    int lockstep_tick_ = 0; // Ticks of the step played before this round.
+    int round_ticks_ = 1;   // Ticks this round plays.
+    int window_ = 1;        // Most packets per round, the played games' shortest lockstep window.
+    // Most decisions per round each env's external groups were sized for.
+    std::vector<std::vector<size_t>> sized_decisions_;
 
-    // Batched external inference: a runner per model, and a slot per model and car count gathering the obs of every
-    // game's cars of that kind deciding on the current packet.
+    // Batched external inference. One runner per model, and one slot per model and car count that gathers the obs of
+    // every car waiting on a decision.
     struct InferenceSlot {
         external::ExternalBatchRunner* runner = nullptr;
         size_t num_cars = 0;
         size_t obs_size = 0;
         size_t decision_size = 0;
-        size_t count = 0; // Gathered this packet.
+        size_t count = 0; // Obs gathered this round.
     };
     std::vector<std::unique_ptr<external::ExternalBatchRunner>> runners_;
     std::vector<InferenceSlot> slots_;
-    std::vector<std::vector<size_t>> group_slots_; // Per env, per external group: its slot.
-    std::vector<std::vector<const void*>> group_models_; // Per env, per external group: its bot's model.
-    std::vector<uint8_t> has_learner_bot_;
-    // This packet's gathered batches, in gathering order, so each slot's decisions go back where they came from.
+    std::vector<std::vector<size_t>> group_slots_; // Each env's external groups' slots.
+    std::vector<std::vector<const void*>> group_models_; // Each env's external groups' models.
+    // This round's gathered batches in order, so decisions go back where their obs came from.
     struct Gathered {
         size_t env;
         size_t group;
@@ -239,30 +224,20 @@ private:
     // Last, so the workers are stopped before anything they use is destroyed.
     util::WorkerPool pool_;
 
-    /**
-     * @brief Steps one unfinished game with its actions from the current batched actions and records how it ended.
-     */
+    // Steps one unfinished game with its actions from the current batched actions and records how it ended.
     void step_env(size_t env_idx);
 
-    /**
-     * @brief Gathers an env's actions from its rows of the current batched actions. External cars get 0, unused.
-     */
+    // Gathers an env's actions from its rows of the current batched actions. External cars get 0, unused.
     const int* gather_actions(size_t env_idx);
 
-    /**
-     * @brief Records a step's result: the game's ticks, and its outcome or its new obs.
-     */
+    // Records a step's ticks, and the game's outcome or its new obs.
     void record_step(size_t env_idx, const StepResult& result);
 
-    /**
-     * @brief Runs the external bots' inference for every game in the played range that has begun a packet: gathers
-     * their obs per slot, launches every slot, then hands each game its decisions.
-     */
+    // Runs the bots' inference for every played game that has begun a packet. Gathers their obs per slot, launches
+    // every slot, then hands each game its decisions.
     void infer_external();
 
-    /**
-     * @brief Scatters an env's per-agent obs and action masks into its agents' rows of the batched buffers.
-     */
+    // Scatters an env's per-agent obs and action masks into its agents' rows of the batched buffers.
     void write_obs_and_masks(size_t env_idx, const std::vector<float>& obs, const std::vector<float>& masks);
 };
 

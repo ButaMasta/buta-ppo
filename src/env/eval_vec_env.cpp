@@ -1,10 +1,9 @@
 // buta-ppo/src/env/eval_vec_env.cpp
 #include "eval_vec_env.hpp"
-#include "rocketsim_env.hpp"
 #include "episode_limits.hpp"
+#include "rocketsim_env.hpp"
 
 #include <algorithm>
-#include <climits>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -36,11 +35,13 @@ EvalVecEnv::EvalVecEnv(
         EvalGame& game = games[g];
         if (game.team_size == 0 || game.team_size > max_players_per_team) {
             throw std::invalid_argument("EvalVecEnv: game " + std::to_string(g) + " has a team size of "
-                                        + std::to_string(game.team_size) + ", which must be in [1, max_players_per_team].");
+                                        + std::to_string(game.team_size)
+                                        + ", which must be in [1, max_players_per_team].");
         }
         if (!game.opponent_bot && game.anchor_slot >= num_anchor_slots) {
             throw std::invalid_argument("EvalVecEnv: game " + std::to_string(g) + " plays anchor slot "
-                                        + std::to_string(game.anchor_slot) + " of only " + std::to_string(num_anchor_slots) + ".");
+                                        + std::to_string(game.anchor_slot) + " of only "
+                                        + std::to_string(num_anchor_slots) + ".");
         }
         if (!game.setter) {
             throw std::invalid_argument("EvalVecEnv: game " + std::to_string(g) + " has no state setter.");
@@ -134,17 +135,17 @@ EvalVecEnv::EvalVecEnv(
     group_models_.resize(envs_.size());
     for (size_t i = 0; i < envs_.size(); i++) {
         const size_t num_cars = env_agent_counts_[i];
-        for (const auto* bot : {games[i].learner_bot.get(), games[i].opponent_bot.get()}) {
+        for (external::ExternalBot* bot : {games[i].learner_bot.get(), games[i].opponent_bot.get()}) {
             if (!bot) continue;
             const auto found = std::find(models.begin(), models.end(), bot->model());
             const size_t model = static_cast<size_t>(found - models.begin());
             if (found == models.end()) {
                 models.push_back(bot->model());
                 model_max_batch.emplace_back();
-                model_bots.push_back(const_cast<external::ExternalBot*>(bot));
+                model_bots.push_back(bot);
             }
-            // The most decisions the group can ask for in a round.
-            const size_t most = envs_[i]->lockstep_max_decisions(group_slots_[i].size());
+            const size_t group = group_slots_[i].size(); // Groups are added in order.
+            const size_t most = envs_[i]->lockstep_max_decisions(group);
             sized_decisions_[i].push_back(most);
             model_max_batch[model][num_cars] += most;
             const auto [it, added] = slot_of.try_emplace({model, num_cars}, slots_.size());
@@ -173,9 +174,12 @@ EvalVecEnv::EvalVecEnv(
     needs_inference_.assign(envs_.size(), 0);
 
     const auto pinned_opts = torch::TensorOptions().device(torch::kCPU).dtype(torch::kFloat32).pinned_memory(true);
+    // At least one row, since calibration games are all bots.
     const auto rows = static_cast<int64_t>(std::max<size_t>(total_agents_, 1));
-    batched_obs_ = torch::zeros({rows, (int64_t)single_obs_size_}, pinned_opts);
-    batched_action_masks_ = torch::zeros({rows, (int64_t)action_space_size_}, pinned_opts);
+    const auto obs_size = static_cast<int64_t>(single_obs_size_);
+    const auto action_size = static_cast<int64_t>(action_space_size_);
+    batched_obs_ = torch::zeros({rows, obs_size}, pinned_opts);
+    batched_action_masks_ = torch::zeros({rows, action_size}, pinned_opts);
 
     reset_task_ = [this](size_t i) {
         envs_[i]->reseed(seeds_[i]);
@@ -232,11 +236,13 @@ void EvalVecEnv::set_external_bot(size_t game, bool learner_side, std::shared_pt
     const size_t groups = group_slots_.at(game).size();
     const bool has = learner_side ? has_learner_bot_[game] : groups > static_cast<size_t>(has_learner_bot_[game]);
     if (!has) {
-        throw std::invalid_argument("EvalVecEnv::set_external_bot: game " + std::to_string(game) + " has no external bot on that side.");
+        throw std::invalid_argument("EvalVecEnv::set_external_bot: game " + std::to_string(game)
+                                    + " has no external bot on that side.");
     }
     const size_t group = learner_side ? 0 : groups - 1;
     if (!bot || bot->model() != group_models_[game][group]) {
-        throw std::invalid_argument("EvalVecEnv::set_external_bot needs a bot of the same model, whose batch runner plays it.");
+        throw std::invalid_argument("EvalVecEnv::set_external_bot needs a bot of the same model, whose batch runner "
+                                    "plays it.");
     }
     envs_[game]->set_external_bot(group, std::move(bot));
 }
@@ -252,7 +258,8 @@ void EvalVecEnv::reset(size_t begin, size_t end) {
     played_begin_ = begin;
     played_end_ = end;
     range_external_ = std::any_of(external_.begin() + static_cast<std::ptrdiff_t>(begin),
-                                  external_.begin() + static_cast<std::ptrdiff_t>(end), [](uint8_t e) { return e != 0; });
+                                  external_.begin() + static_cast<std::ptrdiff_t>(end),
+                                  [](uint8_t e) { return e != 0; });
     if (!range_external_) {
         pool_.dispatch(reset_task_, played_begin_, played_end_);
         pool_.wait();
@@ -266,8 +273,8 @@ void EvalVecEnv::reset(size_t begin, size_t end) {
             if (!external_[i]) continue;
             for (size_t group = 0; group < sized_decisions_[i].size(); group++) {
                 if (envs_[i]->lockstep_max_decisions(group) > sized_decisions_[i][group]) {
-                    throw std::logic_error("EvalVecEnv: game " + std::to_string(i) + "'s bots ask for more decisions per "
-                                           "round than its batch runner was sized for.");
+                    throw std::logic_error("EvalVecEnv: game " + std::to_string(i) + "'s bots ask for more decisions "
+                                           "per round than its batch runner was sized for.");
                 }
             }
             window_ = std::min(window_, envs_[i]->lockstep_window());
@@ -373,15 +380,14 @@ void EvalVecEnv::infer_external() {
     for (InferenceSlot& slot : slots_) {
         if (slot.count > 0) slot.runner->launch(slot.num_cars, slot.count);
     }
-    std::vector<const float*>& decisions = slot_decisions_;
-    decisions.assign(slots_.size(), nullptr);
+    slot_decisions_.assign(slots_.size(), nullptr);
     for (size_t s = 0; s < slots_.size(); s++) {
-        if (slots_[s].count > 0) decisions[s] = slots_[s].runner->wait(slots_[s].num_cars);
+        if (slots_[s].count > 0) slot_decisions_[s] = slots_[s].runner->wait(slots_[s].num_cars);
     }
     for (const Gathered& g : gathered_) {
         const RocketSimEnv::ExternalBatch batch = envs_[g.env]->external_batch(g.group);
         const InferenceSlot& slot = slots_[g.slot];
-        std::memcpy(batch.decisions, decisions[g.slot] + g.offset * slot.decision_size,
+        std::memcpy(batch.decisions, slot_decisions_[g.slot] + g.offset * slot.decision_size,
                     batch.count * slot.decision_size * sizeof(float));
     }
 }
