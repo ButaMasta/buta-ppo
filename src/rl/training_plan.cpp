@@ -21,9 +21,7 @@ std::string describe_stage(const std::vector<TrainingStage>& stages, size_t stag
     return text;
 }
 
-/**
- * @brief Checks the stage ends, and builds every stage's config to check what it changed.
- */
+// Checks the stage ends, and builds every stage's config to check what it changed.
 void validate_plan(const RunnerConfig& base, const std::vector<TrainingStage>& stages) {
     if (stages.empty()) {
         throw std::invalid_argument("A training plan needs at least one stage.");
@@ -42,7 +40,7 @@ void validate_plan(const RunnerConfig& base, const std::vector<TrainingStage>& s
         if (stages[i].apply) {
             stages[i].apply(config);
         }
-        // Each would make the stage's resume fail or start another bot's run.
+        // Changing any of these would make the stage's resume fail, or start another bot's run.
         const auto unchanged = [&](bool same, const std::string& setting) {
             if (!same) {
                 throw std::invalid_argument("The training plan's " + describe_stage(stages, i) + " changes " + setting +
@@ -130,8 +128,8 @@ void run_training_plan(const RunnerConfig& base, const std::vector<TrainingStage
             runner.run(std::numeric_limits<int>::max(), stop_flag, checkpoint_dir);
             stop_reason = runner.stop_reason();
         }
-        // The old runner's memory stays cached, and the next runner's graph captures can't use any of it (a capture only
-        // allocates from its own pool and can't free cached memory), so give it back to the driver first.
+        // The old runner's memory stays cached, and the next runner's graph captures can't use any of it (a capture
+        // only allocates from its own pool and can't free cached memory), so give it back to the driver first.
         if (torch::cuda::is_available()) {
             c10::cuda::CUDACachingAllocator::emptyCache();
         }
