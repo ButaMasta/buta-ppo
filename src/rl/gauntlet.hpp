@@ -54,38 +54,36 @@ struct EvalConfig {
     // The learner becomes an anchor once its score (draws count half) against the newest anchor, over all team sizes,
     // reaches this.
     float promote_win_rate = 0.7f;
-    // An anchor isn't played while the learner's predicted score against it, from their ratings and averaged over the
-    // team sizes, is above this: those games say little about the learner. It's played again if the learner falls
-    // back. The newest anchor is always played. 1 plays every anchor (up to `active_anchors`).
+    // An anchor is skipped while the learner's predicted score against it (from their ratings, averaged over the team
+    // sizes) is above this, since those games say little about the learner. It comes back if the learner falls back.
+    // The newest anchor is always played, and 1 plays every anchor up to `active_anchors`.
     float retire_win_rate = 0.85f;
 
     // Draws added against every anchor when fitting a rating, which keeps it finite after a perfect record.
     int virtual_draws = 1;
 
-    // Nexto as the fixed reference (see above). Its games add about 2 s per evaluation, and the first evaluation of a
-    // run places the learner on the ladder (a few rounds of those).
+    // Nexto as the fixed reference (see above). A run's first evaluation places the learner on the ladder, which takes
+    // a few rounds of Nexto games.
     bool nexto = true;
     std::string nexto_model_path = "src/external/nexto/nexto-model.pt";
     // The ladder's ratings, calibrated for the default kickoff jitter and game cap. With other values the ladder is
     // calibrated once at startup (about 90 s) and saved as `<checkpoint dir>/nexto_ladder.txt`.
     std::string nexto_ladder_path = "src/external/nexto/nexto_ladder.txt";
-    // The ladder calibration `RunnerConfig::calibrate_nexto_ladder` runs: kickoffs per team size and pairing of rungs,
-    // and how many rungs above each rung it plays. They set its precision (the shipped ladder: +-11 to 34 Elo, about 20
-    // minutes), not which ladder evaluation uses, so changing them alone changes nothing until a calibration runs.
+    // Kickoffs per team size and pairing of rungs, and how many rungs above each rung a
+    // `RunnerConfig::calibrate_nexto_ladder` run plays. They set its precision and run time (about 15 minutes with
+    // these), not which ladder evaluation uses, so they change nothing until a calibration runs.
     size_t nexto_calibration_bank_size = 512;
     size_t nexto_calibration_rungs_above = 2;
 
     [[nodiscard]] bool enabled() const { return steps_per_eval > 0; }
 };
 
-/**
- * @brief The learner's results in one team size from one evaluation.
- */
+// The learner's results in one team size from one evaluation.
 struct EvalSizeResult {
     size_t team_size = 0;
     double elo = 0.0;
     double elo_std_error = 0.0;
-    // Against the snapshot anchors only, so they mean the same with Nexto on or off. None on a run's first evaluation
+    // Against the snapshot anchors only, so they mean the same with Nexto on or off. All 0 on a run's first evaluation
     // with Nexto, which plays only Nexto.
     int wins = 0;
     int losses = 0;
@@ -94,28 +92,23 @@ struct EvalSizeResult {
     // The last Nexto rung played in this team size (where a placement search ended), and the learner's score against it.
     std::optional<float> nexto_beta{};
     double nexto_score = 0.0;
-    // The learner's rating from the Nexto games alone minus its rating from the snapshot games alone, in Elo, and its
-    // standard error: whether the fixed reference agrees with the snapshot chain. Only when both were played, and a
-    // rung's score was within 0.05 to 0.95: past the ladder's ends the Nexto-only rating can't follow the learner.
+    // The learner's Nexto-only rating minus its snapshot-only rating, in Elo, which shows whether the fixed reference
+    // agrees with the snapshot chain. Set only when both were played and some rung's score was within 0.05 to 0.95,
+    // since past the ladder's ends the Nexto-only rating can't follow the learner.
     std::optional<double> nexto_gap_elo{};
     double nexto_gap_std_error = 0.0;
 };
 
-/**
- * @brief The learner's results against one Nexto rung in one team size.
- */
+// The learner's results against one Nexto rung in one team size.
 struct EvalNextoResult {
     size_t team_size = 0;
     float beta = 1.0f;
     int wins = 0;
     int losses = 0;
     int draws = 0;
-    int64_t ticks = 0; // The games' physics ticks, summed.
 };
 
-/**
- * @brief The results of one `Gauntlet::run`, for logging.
- */
+// The results of one `Gauntlet::run`, for logging.
 struct EvalResult {
     bool played = false;   // False when there was nothing to play yet, so the learner only became the first anchor.
     bool promoted = false; // Whether the learner became an anchor.
@@ -137,27 +130,17 @@ struct EvalResult {
  */
 class Gauntlet {
 public:
-    /**
-     * @param config The evaluation settings.
-     * @param model_config The learner's network and obs settings, which the anchors share.
-     * @param team_sizes The team sizes to rate, already resolved from the config.
-     * @param num_threads Worker threads stepping the evaluation envs.
-     * @param worker_cpus The logical CPUs the workers share. Empty leaves them unpinned.
-     * @param device Where the learner and the anchors run.
-     */
-    Gauntlet(const EvalConfig& config, const ModelConfig& model_config, std::vector<size_t> team_sizes,
-             size_t num_threads, const std::vector<int>& worker_cpus, torch::Device device);
+    // `config.team_sizes` must already be resolved. The env workers share `worker_cpus` (empty leaves them unpinned),
+    // and the anchors run on `device` like the learner.
+    Gauntlet(const EvalConfig& config, const ModelConfig& model_config, size_t num_threads,
+             const std::vector<int>& worker_cpus, torch::Device device);
 
-    /**
-     * @brief Loads the anchors and ledger in `dir`, or starts fresh there. Anything newer than `max_steps` belongs to
-     * a rolled-back run and is deleted.
-     */
+    // Loads the anchors and ledger in `dir`, or starts fresh there. Anything newer than `max_steps` belongs to a
+    // rolled-back run and is deleted.
     void open(const std::filesystem::path& dir, int64_t max_steps);
 
-    /**
-     * @brief Plays the learner against the active anchors, rates it, and promotes it if it passed the newest anchor.
-     * With no anchors yet, the learner only becomes the first one.
-     */
+    // Plays the learner against the active anchors, rates it, and promotes it if it passed the newest anchor. With no
+    // anchors yet, the learner only becomes the first one.
     EvalResult run(int64_t learner_steps, ActorCritic learner);
 
     // Whether there's no anchor yet, so the next `run` makes the learner the first one.
@@ -166,7 +149,6 @@ public:
 private:
     EvalConfig config_;
     ModelConfig model_config_;
-    std::vector<size_t> team_sizes_;
     torch::Device device_;
 
     // Games are laid out slot by slot, then team size, then bank state, then side (learner blue first). Only the slots
@@ -185,47 +167,51 @@ private:
     EvalLedger ledger_;
     std::filesystem::path dir_;
 
-    // Nexto: every rung (strongest first), all on one network, the ladder's ratings, and the team sizes Nexto plays.
-    // Its games follow the snapshot games: team size (of `nexto_sizes_`), bank state, side, at `nexto_begin_`.
+    // Every Nexto rung (strongest first, all sharing one network), the ladder's ratings, and the team sizes Nexto
+    // plays. Nexto's games follow the snapshot games from `nexto_begin_`, by team size (of `nexto_sizes_`), bank state,
+    // then side.
     std::vector<std::shared_ptr<external::NextoBot>> rungs_;
     NextoLadder ladder_;
     std::vector<size_t> nexto_sizes_;
     size_t nexto_begin_ = 0;
+    // Kept for calibrating the ladder in `open`.
     size_t num_threads_ = 1;
     std::vector<int> worker_cpus_;
 
-    // Compact inference buffers, sized for every row of the evaluation envs. Each step, the rows of the games still
-    // running are gathered to the front: the learner's rows, then each slot's.
+    // Compact inference buffers, sized for every row of the evaluation envs. Each step the running games' rows are
+    // gathered to the front, the learner's first, then each slot's. The CPU ones are pinned for async copies.
     std::vector<size_t> row_index_; // The batched row each compact row comes from.
-    torch::Tensor obs_staging_;     // Pinned CPU: the gathered obs and masks, uploaded from here.
+    torch::Tensor obs_staging_;
     torch::Tensor masks_staging_;
     torch::Tensor obs_gpu_;
     torch::Tensor masks_gpu_;
     torch::Tensor actions_gpu_;
-    torch::Tensor actions_cpu_;     // Pinned CPU: the compact actions, downloaded here.
-    std::vector<int> step_actions_; // Every batched row's action for `EvalVecEnv::step`, scattered from the compact ones.
+    torch::Tensor actions_cpu_;
+    // Every batched row's action for `EvalVecEnv::step`, scattered from the compact ones.
+    std::vector<int> step_actions_;
 
     // An anchor's name in the ledger, e.g. "snapshot_465862848", and its model file next to the ledger.
     [[nodiscard]] static std::string anchor_id(int64_t steps);
     [[nodiscard]] std::filesystem::path anchor_path(int64_t steps) const;
     // The settings that make ratings comparable, saved as meta.txt. A change starts a fresh ledger.
     [[nodiscard]] std::string meta_text() const;
+    // The learner's latest rating in `team_size`, or null before its first. Rows are in time order, so it's the last.
+    [[nodiscard]] const EvalLedger::Rating* latest_rating(size_t team_size) const;
     // The learner's predicted score against an anchor, σ(learner's latest rating − anchor's rating), averaged over the
     // team sizes where both are rated. None when no size has both.
     [[nodiscard]] std::optional<double> predicted_score(int64_t anchor) const;
-    // Chooses the anchors to play, newest first: the newest always, then every anchor whose predicted score is at
-    // most `retire_win_rate` or unknown, up to `active_anchors`. Then loads them into the slots.
+    // Picks the anchors to play and loads them into the slots. The newest is always played, then older ones, newest
+    // first, whose predicted score is at most `retire_win_rate` or unknown, up to `active_anchors`.
     void select_active();
     // Saves the learner as an anchor.
     void promote(int64_t steps, const ActorCritic& learner);
-    // Plays games [begin, end) to the end: the learner on its rows, slot s's anchor on the rows of slot s's games.
-    // Only the running games' rows go through the networks.
+    // Plays games [begin, end) until all have ended, the learner on its rows and slot s's anchor on the rows of slot
+    // s's games. Only the running games' rows go through the networks.
     void play_games(size_t begin, size_t end, size_t real_slots, ActorCritic& learner);
-    // The Nexto phase: per Nexto team size, the rung nearest the learner's rating, or a binary search over the ladder
-    // when it has none yet. Adds each rung's results to the ledger and to `rated` (per team size, for the fit).
+    // Plays the Nexto games. Each team size plays the rung nearest the learner's rating, or binary-searches the ladder
+    // when it has none yet. Each rung's results go to the ledger and to `rated` (per team size, for the fit).
     void play_nexto(int64_t learner_steps, ActorCritic& learner, std::vector<std::vector<AnchorResult>>& rated,
                     EvalResult& result);
-
 };
 
 } // namespace buta_ppo::rl

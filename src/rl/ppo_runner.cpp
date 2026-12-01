@@ -430,8 +430,8 @@ void PPORunner::setup_dimensions_and_buffers() {
 
     // Setup gauntlet for evaluation.
     if (config_.eval_cfg.enabled() && !config_.render && !benchmark_child_) {
-        gauntlet_ = std::make_unique<Gauntlet>(config_.eval_cfg, model_config(), config_.eval_cfg.team_sizes,
-                                               config_.num_threads, config_.worker_cpus, device_);
+        gauntlet_ = std::make_unique<Gauntlet>(config_.eval_cfg, model_config(), config_.num_threads,
+                                               config_.worker_cpus, device_);
     }
 
     
