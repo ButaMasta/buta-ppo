@@ -290,11 +290,9 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> ActorCriticImpl::evaluat
     torch::Tensor log_softmax_logits = torch::log_softmax(masked_logits, -1);
     torch::Tensor log_probs = log_softmax_logits.gather(-1, actions.unsqueeze(-1)).squeeze(-1);
 
+    // Masked actions add 0 * -1e8 = 0, so no NaN as there would be with -inf masks.
     torch::Tensor probs = torch::softmax(masked_logits, -1);
-    torch::Tensor p_log_p = probs * log_softmax_logits;
-
-    p_log_p = torch::nan_to_num(p_log_p, 0.0f);
-    torch::Tensor entropy = -p_log_p.sum(-1);
+    torch::Tensor entropy = -(probs * log_softmax_logits).sum(-1);
 
     return { log_probs, entropy, values };
 }
