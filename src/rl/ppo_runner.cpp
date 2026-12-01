@@ -714,7 +714,7 @@ double PPORunner::collect_rollout() {
             truncated_values = actor_critic_->forward_critic(deferred_obs_gpu).squeeze(-1);
         }
         
-        buffer_->rewards_.view({-1}).index_add_(0, deferred_idx_gpu, truncated_values * config_.ppo_cfg.gae_gamma);
+        buffer_->rewards.view({-1}).index_add_(0, deferred_idx_gpu, truncated_values * config_.ppo_cfg.gae_gamma);
     }
     deferred_idx_.clear();
     deferred_obs_.clear();

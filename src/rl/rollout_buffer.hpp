@@ -1,35 +1,22 @@
 // buta-ppo/src/rl/rollout_buffer.hpp
 #pragma once
 
-#include <torch/torch.h>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
+
+#include <torch/torch.h>
 
 namespace buta_ppo::rl {
 
-/**
- * @brief The core class for housing the rollout buffer of collected experience during the rollout phase to train on.
- */
+// One update's experience, `[step, agent]`, learner agents only. The insert graph writes the tensors at fixed
+// addresses, so they're never reallocated.
 class RolloutBuffer {
 private:
     size_t buffer_size_;
     size_t num_agents_;
-    size_t obs_size_;
-    size_t action_space_size_;
-    torch::Device device_;
 
-
-public:
-    // Primary tensor storage.
-    torch::Tensor obs_;
-    torch::Tensor actions_;
-    torch::Tensor action_masks_;
-    torch::Tensor rewards_;
-    torch::Tensor dones_;
-    torch::Tensor log_probs_;
-    torch::Tensor values_;
-
-    // CPU storage.
+    // Pinned copies for GAE on the CPU.
     torch::Tensor cpu_rewards_;
     torch::Tensor cpu_values_;
     torch::Tensor cpu_dones_;
@@ -37,55 +24,38 @@ public:
     torch::Tensor cpu_last_val_;
     std::vector<float> last_gae_;
 
-    // Computed tensors.
-    torch::Tensor advantages_;
-    torch::Tensor returns_;
+public:
+    torch::Tensor obs;
+    torch::Tensor actions;
+    torch::Tensor action_masks;
+    torch::Tensor rewards;
+    torch::Tensor dones;
+    torch::Tensor log_probs;
+    torch::Tensor values;
 
-    RolloutBuffer(size_t buffer_size, size_t num_agents, size_t obs_size, size_t action_space_size, torch::Device device);
+    torch::Tensor advantages;
+    torch::Tensor returns;
 
-    /**
-     * @brief Writes one step of data for a contiguous range of agents into the buffer.
-     *
-     * Each env group writes its own agent rows, so a step is complete once every group has inserted it.
-     * The step is read on the device, so a CUDA graph can capture the insert once and replay it for every step.
-     *
-     * @param step The buffer step to write, as a one-element int64 tensor on the buffer's device.
-     * @param agent_offset The first agent (column) to write. The range's size is the batch size of the inputs.
-     * @param obs The batched observations for this step.
-     * @param actions The batched viable actions selected by the policy for this step.
-     * @param action_masks The batched action masks for this step.
-     * @param rewards The batched rewards collected for this step.
-     * @param dones The batched done values for this step.
-     * @param log_probs The batched log probs for this step.
-     * @param values The batched critic values for this step.
-     */
+    RolloutBuffer(size_t buffer_size, size_t num_agents, size_t obs_size, size_t action_space_size,
+                  torch::Device device);
+
+    // Writes one step for agents `[agent_offset, agent_offset + rows)`. `step` is a one-element int64 tensor on the
+    // buffer's device, so a captured graph can advance it and replay the same insert every step.
     void insert(
         const torch::Tensor& step,
         int64_t agent_offset,
-        const torch::Tensor& obs,
-        const torch::Tensor& actions,
-        const torch::Tensor& action_masks,
-        const torch::Tensor& rewards,
-        const torch::Tensor& dones,
-        const torch::Tensor& log_probs,
-        const torch::Tensor& values
+        const torch::Tensor& step_obs,
+        const torch::Tensor& step_actions,
+        const torch::Tensor& step_action_masks,
+        const torch::Tensor& step_rewards,
+        const torch::Tensor& step_dones,
+        const torch::Tensor& step_log_probs,
+        const torch::Tensor& step_values
     );
 
-    /**
-     * @brief Calculates the GAE and Returns after the rollout phase on the CPU.
-     * 
-     * @param last_values The critic values of the observations following the final buffer step.
-     * @param gamma The discount factor for future rewards.
-     * @param gae_lambda The bias-variance tradeoff parameter for advantage estimation.
-     */
-    void compute_returns_and_advantages(
-        const torch::Tensor& last_values,
-        float gamma = 0.99f,
-        float gae_lambda = 0.95f
-    );
-
-    [[nodiscard]] size_t get_buffer_size() const { return buffer_size_; };
+    // GAE and returns, on the CPU. `last_values` are the critic's values for the obs after the last step. Truncated
+    // steps must already have their bootstrap in the reward, since `dones` stops it for terminal and truncated alike.
+    void compute_returns_and_advantages(const torch::Tensor& last_values, float gamma, float gae_lambda);
 };
-
 
 } // namespace buta_ppo::rl

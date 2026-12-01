@@ -6,6 +6,8 @@
 2. `create_random_state_setter` now takes a `RandomStateOptions` struct instead of three `bool`s, so a config says what it randomizes, e.g. `create_random_state_setter({.cars_on_ground = true})`. See [Configuration](docs/configuration.md).
     - The fields are `random_ball_speed`, `random_car_speed` and `cars_on_ground`, with the same meanings as the old arguments. The defaults (`true`, `true`, `false`) are fully random.
     - Breaking for configs that call it. `create_random_state_setter(a, b, c)` becomes `create_random_state_setter({.random_ball_speed = a, .random_car_speed = b, .cars_on_ground = c})`. The states it sets are unchanged.
+3. Removed `PPOConfig::target_kl`, which nothing read: training never stopped early on KL.
+    - Breaking only for configs that set it. Delete the line; training is unchanged.
 
 ### Releases
 #### 0.4.0

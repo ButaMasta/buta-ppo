@@ -2,22 +2,65 @@
 #include "ppo_trainer.hpp"
 #include "rollout_buffer.hpp"
 
-#include <c10/cuda/CUDAGuard.h>
-#include <c10/cuda/CUDACachingAllocator.h>
-#include <ATen/cuda/CUDAContext.h>
-#include <ATen/cuda/CUDAEvent.h>
-
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <iostream>
+#include <iterator>
 #include <utility>
 
+#include <ATen/autocast_mode.h>
+#include <ATen/cuda/CUDAContext.h>
+#include <ATen/cuda/CUDAEvent.h>
+#include <c10/cuda/CUDACachingAllocator.h>
+#include <c10/cuda/CUDAGuard.h>
+
 namespace buta_ppo::rl {
+
+namespace {
+
+// Turns on bf16 autocast for its scope, then restores the previous state.
+struct BFloat16AutocastGuard {
+    bool prev_enabled;
+    c10::ScalarType prev_dtype;
+
+    BFloat16AutocastGuard() {
+        prev_enabled = at::autocast::is_autocast_enabled(torch::kCUDA);
+        prev_dtype = at::autocast::get_autocast_dtype(torch::kCUDA);
+
+        at::autocast::set_autocast_enabled(torch::kCUDA, true);
+        at::autocast::set_autocast_dtype(torch::kCUDA, torch::kBFloat16);
+    }
+
+    ~BFloat16AutocastGuard() {
+        at::autocast::set_autocast_enabled(torch::kCUDA, prev_enabled);
+        at::autocast::set_autocast_dtype(torch::kCUDA, prev_dtype);
+
+        at::autocast::clear_cache();
+    }
+};
+
+// `torch::nn::utils::clip_grad_norm_` without its host sync (it reads the norm back with `item()`), so it can be
+// captured.
+void graph_safe_clip_grad_norm(const std::vector<torch::Tensor>& grads, float max_norm) {
+    if (grads.empty()) return;
+
+    torch::NoGradGuard no_grad;
+
+    // Multi-tensor kernels: per-grad norms in one launch, then the global norm from the stacked norms.
+    const std::vector<torch::Tensor> norms = torch::_foreach_norm(grads, 2);
+    torch::Tensor total_norm = torch::linalg_vector_norm(torch::stack(norms), 2);
+    torch::Tensor clip_coef = torch::clamp_max(max_norm / (total_norm + 1e-6f), 1.0f);
+
+    torch::_foreach_mul_(grads, clip_coef);
+}
+
+} // namespace
 
 PPOTrainer::PPOTrainer(PPOConfig config, ActorCritic actor_critic, torch::Device device, bool verbose)
     : config_(config), actor_critic_(actor_critic), device_(device) {
     const std::vector<ParamInfo> layout = actor_critic_->parameter_layout();
     for (const auto& info : layout) {
-        param_names_.push_back(info.name);
         params_.push_back(info.tensor);
     }
     grads_.reserve(params_.size());
@@ -53,7 +96,8 @@ std::vector<std::pair<std::string, torch::Tensor>> PPOTrainer::optimizer_state()
     std::vector<std::pair<std::string, torch::Tensor>> state;
     for (const auto& opt : optimizers_) {
         auto opt_state = opt->named_state();
-        state.insert(state.end(), std::make_move_iterator(opt_state.begin()), std::make_move_iterator(opt_state.end()));
+        state.insert(state.end(), std::make_move_iterator(opt_state.begin()),
+                     std::make_move_iterator(opt_state.end()));
     }
     return state;
 }
@@ -83,8 +127,8 @@ bool PPOTrainer::load_optimizer(const std::string& path) {
     for (const auto& [key, target] : state) {
         torch::Tensor t;
         if (!archive.try_read(key, t, /*is_buffer=*/true) || !t.sizes().equals(target.sizes())) {
-            std::cerr << "[WARN] Optimizer state in " << path << " does not match the current network and optimizers at '"
-                      << key << "'.\n";
+            std::cerr << "[WARN] Optimizer state in " << path
+                      << " does not match the current network and optimizers at '" << key << "'.\n";
             return false;
         }
         loaded.push_back(t);
@@ -96,19 +140,6 @@ bool PPOTrainer::load_optimizer(const std::string& path) {
         state[i].second.copy_(loaded[i]);
     }
     return true;
-}
-
-void PPOTrainer::graph_safe_clip_grad_norm(const std::vector<torch::Tensor>& grads, float max_norm) {
-    if (grads.empty()) return;
-
-    torch::NoGradGuard no_grad;
-
-    // Multi-tensor kernels: per-grad norms in one launch, then the global norm from the stacked norms.
-    const std::vector<torch::Tensor> norms = torch::_foreach_norm(grads, 2);
-    torch::Tensor total_norm = torch::linalg_vector_norm(torch::stack(norms), 2);
-    torch::Tensor clip_coef = torch::clamp_max(max_norm / (total_norm + 1e-6f), 1.0f);
-
-    torch::_foreach_mul_(grads, clip_coef);
 }
 
 void PPOTrainer::execute_minibatch_graph_logic() {
@@ -129,7 +160,8 @@ void PPOTrainer::execute_minibatch_graph_logic() {
         torch::Tensor clip_fraction = ((ratio - 1.0f).abs() > config_.clip_ratio).to(torch::kFloat32).mean();
 
         torch::Tensor pg_loss1 = static_mb_advantages_ * ratio;
-        torch::Tensor pg_loss2 = static_mb_advantages_ * torch::clamp(ratio, 1.0f - config_.clip_ratio, 1.0f + config_.clip_ratio);
+        torch::Tensor pg_loss2 =
+            static_mb_advantages_ * torch::clamp(ratio, 1.0f - config_.clip_ratio, 1.0f + config_.clip_ratio);
         torch::Tensor policy_loss = -torch::min(pg_loss1, pg_loss2).mean();
 
         // Value Loss.
@@ -144,10 +176,9 @@ void PPOTrainer::execute_minibatch_graph_logic() {
         torch::Tensor num_valid = static_mb_action_masks_.sum(-1).to(torch::kFloat32).clamp_min(2.0f);
         torch::Tensor normalized_entropy = (entropy.detach() / num_valid.log()).mean();
 
-        // Total Loss.
         loss = policy_loss + config_.value_coef * value_loss + entropy_loss;
 
-        // Accumulate metrics.
+        // Graph outputs, read after each replay.
         static_policy_loss_.copy_(policy_loss.detach());
         static_approx_kl_.copy_(approx_kl.detach());
         static_clip_fraction_.copy_(clip_fraction.detach());
@@ -156,7 +187,6 @@ void PPOTrainer::execute_minibatch_graph_logic() {
         static_normalized_entropy_.copy_(normalized_entropy);
     }
 
-    // Optim.
     for (auto& p : params_) {
         p.mutable_grad().reset(); // zero_grad(set_to_none)
     }
@@ -179,44 +209,37 @@ std::unordered_map<std::string, float> PPOTrainer::train_step(const RolloutBuffe
     actor_critic_->train();
 
     // Flatten buffers.
-    const int64_t total_batch_size = buffer.obs_.size(0) * buffer.obs_.size(1);
+    const int64_t total_batch_size = buffer.obs.size(0) * buffer.obs.size(1);
 
-    torch::Tensor b_obs = buffer.obs_.view({ total_batch_size, -1 });
-    torch::Tensor b_actions = buffer.actions_.view({ total_batch_size });
-    torch::Tensor b_action_masks = buffer.action_masks_.view({ total_batch_size, -1 });
-    torch::Tensor b_log_probs = buffer.log_probs_.view({ total_batch_size });
-    torch::Tensor b_advantages = buffer.advantages_.view({ total_batch_size });
-    torch::Tensor b_returns = buffer.returns_.view({ total_batch_size });
+    torch::Tensor b_obs = buffer.obs.view({ total_batch_size, -1 });
+    torch::Tensor b_actions = buffer.actions.view({ total_batch_size });
+    torch::Tensor b_action_masks = buffer.action_masks.view({ total_batch_size, -1 });
+    torch::Tensor b_log_probs = buffer.log_probs.view({ total_batch_size });
+    torch::Tensor b_advantages = buffer.advantages.view({ total_batch_size });
+    torch::Tensor b_returns = buffer.returns.view({ total_batch_size });
 
     // How much of the returns' variance the rollout's value predictions explained. Unlike the value loss, it doesn't
     // grow with the reward scale. 1 is perfect, 0 is no better than predicting the mean.
     const torch::Tensor explained_variance =
-        1.0f - (b_returns - buffer.values_.view({ total_batch_size })).var() / (b_returns.var() + 1e-8f);
+        1.0f - (b_returns - buffer.values.view({ total_batch_size })).var() / (b_returns.var() + 1e-8f);
 
     // Norm advantages.
     b_advantages = (b_advantages - b_advantages.mean()) / (b_advantages.std() + 1e-8f);
 
-    // Prepare index buffer.
     if (!batch_indices_.defined() || batch_indices_.size(0) != total_batch_size) {
-        batch_indices_ = torch::empty({ total_batch_size }, torch::TensorOptions().device(device_).dtype(torch::kInt64));
+        batch_indices_ =
+            torch::empty({ total_batch_size }, torch::TensorOptions().device(device_).dtype(torch::kInt64));
     }
 
-    // Prepare metrics.
     torch::Tensor total_policy_loss_tsr = torch::zeros({1}, torch::TensorOptions().device(device_));
     torch::Tensor total_value_loss_tsr = torch::zeros({1}, torch::TensorOptions().device(device_));
     torch::Tensor total_entropy_tsr = torch::zeros({1}, torch::TensorOptions().device(device_));
     torch::Tensor total_normalized_entropy_tsr = torch::zeros({1}, torch::TensorOptions().device(device_));
     torch::Tensor total_approx_kl_tsr = torch::zeros({1}, torch::TensorOptions().device(device_));
     torch::Tensor total_clip_fraction_tsr = torch::zeros({1}, torch::TensorOptions().device(device_));
-    
+
     int updates = 0;
-    // bool early_stop = false; // Ommited, was only used when KL divergence was monitored.
-
-    // PPO Epoch loop.
     for (int epoch = 0; epoch < config_.epochs; ++epoch) {
-        // if (early_stop) break;
-
-        // Shuffle.
         torch::randperm_out(batch_indices_, total_batch_size);
 
         for (int64_t start = 0; start < total_batch_size; start += config_.mini_batch_size) {
@@ -259,7 +282,6 @@ std::unordered_map<std::string, float> PPOTrainer::train_step(const RolloutBuffe
             torch::index_select_out(static_mb_returns_, b_returns, 0, mb_inds);
 
             if (!graph_captured_) {
-
                 // Graph capture has to happen on a private stream.
                 at::cuda::CUDAStream capture_stream = at::cuda::getStreamFromPool();
 
@@ -271,7 +293,8 @@ std::unordered_map<std::string, float> PPOTrainer::train_step(const RolloutBuffe
                 }
                 at::cuda::CUDAStreamGuard stream_guard(capture_stream);
 
-                // Back up all training state (weights + optimizer state) so warmup passes leave no trace.
+                // The warmup passes really step the optimizers, so back up the weights and optimizer state and
+                // restore them after the capture.
                 std::vector<torch::Tensor> train_state = params_;
                 for (const auto& [key, tensor] : optimizer_state()) {
                     train_state.push_back(tensor);
@@ -284,25 +307,22 @@ std::unordered_map<std::string, float> PPOTrainer::train_step(const RolloutBuffe
                     }
                 }
 
-                // Warmup for graph capture.
-                // Extra optim passes can/will hurt the model.
+                // Warmup runs lazy initialization outside the capture.
                 for (int i = 0; i < 3; i++) {
                     execute_minibatch_graph_logic();
                 }
-                
+
                 capture_stream.synchronize();
 
                 // The capture can't use memory cached outside its own pool (e.g. the warmup's activations), so free it.
                 c10::cuda::CUDACachingAllocator::emptyCache();
 
-                // Capture the graph.
                 graph_.capture_begin();
                 execute_minibatch_graph_logic();
                 graph_.capture_end();
 
                 graph_captured_ = true;
-                
-                // Restore backup.
+
                 {
                     torch::NoGradGuard no_grad;
                     for (size_t i = 0; i < train_state.size(); ++i) {
@@ -310,10 +330,10 @@ std::unordered_map<std::string, float> PPOTrainer::train_step(const RolloutBuffe
                     }
                 }
 
-                // Last sync to ensure the state is restored.
+                // The replay below runs on the original stream, so the restore has to finish first.
                 capture_stream.synchronize();
             }
-            
+
             graph_.replay();
 
             total_policy_loss_tsr += static_policy_loss_;
@@ -327,13 +347,14 @@ std::unordered_map<std::string, float> PPOTrainer::train_step(const RolloutBuffe
         }
     }
 
+    const auto mean = [&](const torch::Tensor& total) { return total.item<float>() / std::max(1, updates); };
     return {
-        {"policy_loss", total_policy_loss_tsr.item<float>() / std::max(1, updates)},
-        {"value_loss", total_value_loss_tsr.item<float>() / std::max(1, updates)},
-        {"entropy", total_entropy_tsr.item<float>() / std::max(1, updates)},
-        {"normalized_entropy", total_normalized_entropy_tsr.item<float>() / std::max(1, updates)},
-        {"approx_kl", total_approx_kl_tsr.item<float>() / std::max(1, updates)},
-        {"clip_fraction", total_clip_fraction_tsr.item<float>() / std::max(1, updates)},
+        {"policy_loss", mean(total_policy_loss_tsr)},
+        {"value_loss", mean(total_value_loss_tsr)},
+        {"entropy", mean(total_entropy_tsr)},
+        {"normalized_entropy", mean(total_normalized_entropy_tsr)},
+        {"approx_kl", mean(total_approx_kl_tsr)},
+        {"clip_fraction", mean(total_clip_fraction_tsr)},
         {"explained_variance", explained_variance.item<float>()},
         {"lr_scale", lr_scale_value_}
     };

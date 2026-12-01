@@ -4,32 +4,30 @@
 #include "actor_critic.hpp"
 #include "optimizers.hpp"
 
-#include <torch/torch.h>
-#include <ATen/autocast_mode.h>
-#include <ATen/cuda/CUDAGraph.h>
-
 #include <memory>
-#include <unordered_map>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
-// Forward declaration.
-namespace buta_ppo::rl { class RolloutBuffer; }
+#include <torch/torch.h>
+#include <ATen/cuda/CUDAGraph.h>
 
 namespace buta_ppo::rl {
 
+class RolloutBuffer;
+
 /**
- * @brief The config for the PPO hyperparameters and values.
+ * @brief PPO's hyperparameters and optimizer.
  */
 struct PPOConfig {
     float clip_ratio = 0.2f;
     float value_coef = 0.5f;
     float entropy_coef = 0.035f;
-    float target_kl = 0.015f; // Does nothing, may add functionality later.
     float max_grad_norm = 0.5f;
 
     int epochs = 3;
-    int64_t mini_batch_size = 1024; // Highly hardware-dependant. This is set by runner config initialization.
+    int64_t mini_batch_size = 1024; // Set by the runner from `RunnerConfig::num_minibatches`, overwriting this.
 
     float gae_gamma = 0.99f;
     float gae_lambda = 0.95f;
@@ -40,39 +38,14 @@ struct PPOConfig {
     LrSchedule lr_schedule;
 };
 
-/**
- * @brief Enforces BFloat16 mixed-precision within scoped execution blocks.
- */
-struct BFloat16AutocastGuard {
-    bool prev_enabled;
-    c10::ScalarType prev_dtype;
-
-    BFloat16AutocastGuard() {
-        prev_enabled = at::autocast::is_autocast_enabled(torch::kCUDA);
-        prev_dtype = at::autocast::get_autocast_dtype(torch::kCUDA);
-
-        at::autocast::set_autocast_enabled(torch::kCUDA, true);
-        at::autocast::set_autocast_dtype(torch::kCUDA, torch::kBFloat16);
-    }
-
-    ~BFloat16AutocastGuard() {
-        at::autocast::set_autocast_enabled(torch::kCUDA, prev_enabled);
-        at::autocast::set_autocast_dtype(torch::kCUDA, prev_dtype);
-
-        at::autocast::clear_cache();
-    }
-};
-
-/**
- * @brief Core training class that encapsulates the model and updating it according to collected experience.
- */
+// Runs PPO updates on the network from a filled `RolloutBuffer`. A minibatch's forward, loss, backward, clip and
+// optimizer step are captured as one CUDA graph and replayed for every minibatch.
 class PPOTrainer {
 private:
     PPOConfig config_;
     ActorCritic actor_critic_;
     torch::Device device_;
 
-    std::vector<std::string> param_names_;
     std::vector<torch::Tensor> params_;
 
     // One graph-safe optimizer per distinct spec. Together they cover every parameter exactly once.
@@ -84,14 +57,13 @@ private:
     // Reused grad handle list for clipping. Grads are re-created by each backward (set_to_none).
     std::vector<torch::Tensor> grads_;
 
-    // Mini-batch shuffling.
+    // A permutation of the buffer's rows, redrawn every epoch.
     torch::Tensor batch_indices_;
 
-    // CUDA Graph buffers.
     at::cuda::CUDAGraph graph_;
     bool graph_captured_ = false;
 
-    // Graph inputs.
+    // The graph reads its minibatch from these, refilled by a gather before each replay.
     torch::Tensor static_mb_obs_;
     torch::Tensor static_mb_actions_;
     torch::Tensor static_mb_action_masks_;
@@ -99,7 +71,7 @@ private:
     torch::Tensor static_mb_advantages_;
     torch::Tensor static_mb_returns_;
 
-    // Graph outputs.
+    // And writes its metrics here, read after each replay.
     torch::Tensor static_policy_loss_;
     torch::Tensor static_approx_kl_;
     torch::Tensor static_clip_fraction_;
@@ -107,54 +79,29 @@ private:
     torch::Tensor static_entropy_;
     torch::Tensor static_normalized_entropy_;
 
-    // An implementations of torch utils' clip grad norm that works with CUDA graphs.
-    void graph_safe_clip_grad_norm(const std::vector<torch::Tensor>& grads, float max_norm);
-
     // Every optimizer's state tensors, keyed `<state>.<parameter name>`.
     [[nodiscard]] std::vector<std::pair<std::string, torch::Tensor>> optimizer_state() const;
 
+    // One minibatch from the static inputs to the optimizer step. Captured once, then replayed.
+    void execute_minibatch_graph_logic();
+
 public:
-    /**
-     * @param verbose Whether to print the network's parameter counts.
-     */
+    // `verbose` prints the network's parameter counts.
     PPOTrainer(PPOConfig config, ActorCritic actor_critic, torch::Device device, bool verbose = true);
 
-    /**
-     * @brief Executes PPO optimization loop over collected rollouts.
-     * 
-     * @param buffer The Rollout buffer containing all the data for training.
-     * @return Metrics averaged over minibatches: losses, entropy, normalized entropy, approx KL, and clip fraction.
-     */
+    // One PPO update, `epochs` passes over the buffer in shuffled minibatches. Returns the losses, entropy, normalized
+    // entropy, approx KL and clip fraction averaged over minibatches, the explained variance and the lr scale.
     [[nodiscard]] std::unordered_map<std::string, float> train_step(const RolloutBuffer& buffer);
 
-    /**
-     * @brief Sets the factor every learning rate is multiplied by from the next `train_step` on (1 at the start).
-     *
-     * @param scale The factor, usually `PPOConfig::lr_schedule` at the current steps.
-     */
+    // Every learning rate is multiplied by `scale` from the next `train_step` on. 1 at the start.
     void set_lr_scale(float scale);
 
-    /**
-     * @brief Saves the state of every optimizer, keyed by state and parameter name.
-     *
-     * @param path The file to write the optimizer state to.
-     */
+    // Every optimizer's state, keyed by state and parameter name.
     void save_optimizer(const std::string& path) const;
 
-    /**
-     * @brief Loads optimizer state written by `save_optimizer` into the existing state tensors.
-     *
-     * If the file can't be read or doesn't match the network, the current state is left untouched.
-     *
-     * @param path The file to read the optimizer state from.
-     * @return Whether the optimizer state was restored.
-     */
+    // Loads `save_optimizer`'s file into the existing state tensors. Returns false and leaves the state untouched if
+    // the file can't be read or doesn't match the network and optimizers.
     bool load_optimizer(const std::string& path);
-
-    /**
-     * @brief The core compute during consumption designed for CUDA graph capture and replay.
-     */
-    void execute_minibatch_graph_logic();
 };
 
 } // namespace buta_ppo::rl
