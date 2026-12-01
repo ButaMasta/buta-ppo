@@ -1,11 +1,13 @@
 // buta-ppo/src/rl/actor_critic.cpp
 #include "actor_critic.hpp"
 
-#include <ATen/autocast_mode.h>
-
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
+
+#include <ATen/autocast_mode.h>
 
 namespace buta_ppo::rl {
 
@@ -16,8 +18,7 @@ constexpr const char* CONFIG_KEY = "buta_config";
 // Raised when the stored fields change, so an older build refuses a config it can't read instead of misreading it.
 constexpr int64_t CONFIG_FORMAT_VERSION = 1;
 
-// Applies negative penalty to invalid actions to make their softmax probs near zero.
-// NOTE: action_masks is of float type during rollout so the cast is necessary.
+// Sets invalid actions' logits to -1e8, so their probabilities are 0. Masks are float in rollout and bool in training.
 torch::Tensor mask_logits(const torch::Tensor& logits, const torch::Tensor& action_masks) {
     return torch::where(
         action_masks.to(torch::kBool),
@@ -35,9 +36,7 @@ torch::Tensor sample_masked(const torch::Tensor& masked_logits) {
     return (probs / noise).argmax(-1);
 }
 
-/**
- * @brief Turns CUDA autocast off for its scope, then back on.
- */
+// Turns CUDA autocast off for its scope, then back on. Only used where it was on.
 struct AutocastOffGuard {
     AutocastOffGuard() {
         at::autocast::set_autocast_enabled(torch::kCUDA, false);
@@ -48,24 +47,35 @@ struct AutocastOffGuard {
     }
 };
 
+// Hidden layers, each a Linear, a LayerNorm if `use_ln` and a ReLU.
+torch::nn::Sequential build_block(int64_t in_size, const std::vector<int64_t>& sizes, bool use_ln) {
+    torch::nn::Sequential seq;
+    int64_t current_in = in_size;
 
-/**
- * @brief Runs a block's layers in order, like seq->forward(x), but it ensures that when autocast is on and x is bf16 to run layernorm in bf16 as well.
- *
- * Autocast runs LayerNorm in fp32, which casts every activation to fp32 and back. 
- * The CUDA kernel accumulates in fp32 even for bf16 input (`acc_type<BFloat16> = float`, see `aten/src/ATen/native/cuda/layer_norm_kernel.cu` in v2.15),
- * so this runs it on bf16 directly.
- *
- * Under autocast, a Linear layer with an odd input width also gets its bf16 input and weight zero-padded to a multiple
- * of 8. A bf16 row of odd width is only 2-byte aligned, which sends cuBLAS to slower kernels: a 339-wide first layer's
- * forward and backward over 50k rows took 7.4 ms, padded 5.6 ms (RTX 5070, LibTorch 2.14). The zeros add nothing to
- * the result, the weight keeps its shape, and its gradient comes back through the padding.
- * 
- * @param seq The block to run.
- * @param x The tensor to pass through the block.
- * @return The result of the pass, what this block outputs.
- */
+    for (int64_t out_size : sizes) {
+        auto linear = torch::nn::Linear(current_in, out_size);
+
+        torch::nn::init::orthogonal_(linear->weight, std::sqrt(2.0));
+        torch::nn::init::constant_(linear->bias, 0.0);
+
+        seq->push_back(linear);
+        if (use_ln) {
+            seq->push_back(torch::nn::LayerNorm(torch::nn::LayerNormOptions({out_size})));
+        }
+        seq->push_back(torch::nn::ReLU());
+        current_in = out_size;
+    }
+    return seq;
+}
+
+// Runs a block's layers in order like `seq->forward(x)`, with two changes under autocast. LayerNorm runs on bf16
+// directly, where autocast would cast to fp32 and back; the CUDA kernel accumulates in fp32 anyway
+// (`acc_type<BFloat16>` is float in `layer_norm_kernel.cu`). A Linear with an odd input width gets its bf16 input and
+// weight zero-padded to a multiple of 8, since an odd-width bf16 row is only 2-byte aligned, which sends cuBLAS to
+// slower kernels. The zeros don't change the result, and the weight's gradient comes back through the padding. An
+// empty block returns `x`.
 torch::Tensor run_block(torch::nn::Sequential& seq, torch::Tensor x) {
+    if (!seq) return x;
     const bool autocast_enabled = at::autocast::is_autocast_enabled(torch::kCUDA);
     for (auto& layer : *seq) {
         auto ln = std::dynamic_pointer_cast<torch::nn::LayerNormImpl>(layer.ptr());
@@ -76,10 +86,10 @@ torch::Tensor run_block(torch::nn::Sequential& seq, torch::Tensor x) {
                                               torch::constant_pad_nd(linear->weight, {0, pad}), linear->bias);
         } else if (ln && autocast_enabled && x.scalar_type() == torch::kBFloat16) {
             AutocastOffGuard temp_disable_autocast_guard;
-            x = torch::layer_norm(x, 
-                                  ln->options.normalized_shape(), 
-                                  ln->weight.to(torch::kBFloat16), 
-                                  ln->bias.to(torch::kBFloat16), 
+            x = torch::layer_norm(x,
+                                  ln->options.normalized_shape(),
+                                  ln->weight.to(torch::kBFloat16),
+                                  ln->bias.to(torch::kBFloat16),
                                   ln->options.eps());
         } else {
             x = layer.forward(x);
@@ -88,16 +98,8 @@ torch::Tensor run_block(torch::nn::Sequential& seq, torch::Tensor x) {
     return x;
 }
 
-/**
- * @brief Pairs each of a module's tensors with the archive's, recursing into child modules like `Module::load`.
- *
- * Throws on a missing key, a shape mismatch, or a key in the archive the module doesn't have.
- *
- * @param module The module to read into.
- * @param archive The archive `module`'s weights were saved to.
- * @param prefix The module's dotted path, for error messages.
- * @param pairs Gets each (module tensor, archive tensor) pair.
- */
+// Pairs each of `module`'s tensors with the one in `archive`, recursing into children like `Module::load`. Throws on a
+// missing key, a shape mismatch, or a key the module doesn't have. `prefix` is the module's dotted path, for errors.
 void match_archive(torch::nn::Module& module, torch::serialize::InputArchive& archive, const std::string& prefix,
                    std::vector<std::pair<torch::Tensor, torch::Tensor>>& pairs) {
     std::vector<std::string> expected;
@@ -142,47 +144,25 @@ void match_archive(torch::nn::Module& module, torch::serialize::InputArchive& ar
 
 } // namespace
 
-torch::nn::Sequential ActorCriticImpl::build_block(int64_t in_size, const std::vector<int64_t>& sizes, bool use_ln) {
-    if (sizes.empty()) return nullptr;
-
-    torch::nn::Sequential seq;
-    int64_t current_in = in_size;
-
-    for (int64_t out_size : sizes) {
-        auto linear = torch::nn::Linear(current_in, out_size);
-
-        torch::nn::init::orthogonal_(linear->weight, std::sqrt(2.0));
-        torch::nn::init::constant_(linear->bias, 0.0);
-
-        seq->push_back(linear);
-        if (use_ln) {
-            seq->push_back(torch::nn::LayerNorm(torch::nn::LayerNormOptions({out_size})));
-        }
-        seq->push_back(torch::nn::ReLU());
-        current_in = out_size;
-    }
-    return seq;
-}
-
 ActorCriticImpl::ActorCriticImpl(const ActorCriticConfig& config) {
-    // Build shared layers.
     int64_t shared_out_size = config.obs_size;
     if (!config.shared_layers.empty()) {
-        shared_mlp_ = register_module("shared_mlp", build_block(config.obs_size, config.shared_layers, config.use_layer_norm));
+        shared_mlp_ = register_module("shared_mlp",
+                                      build_block(config.obs_size, config.shared_layers, config.use_layer_norm));
         shared_out_size = config.shared_layers.back();
     }
 
-    // Build actor layers.
     int64_t actor_out_size = shared_out_size;
     if (!config.actor_layers.empty()) {
-        actor_mlp_ = register_module("actor_mlp", build_block(shared_out_size, config.actor_layers, config.use_layer_norm));
+        actor_mlp_ = register_module("actor_mlp",
+                                     build_block(shared_out_size, config.actor_layers, config.use_layer_norm));
         actor_out_size = config.actor_layers.back();
     }
 
-    // Build critic layers.
     int64_t critic_out_size = shared_out_size;
     if (!config.critic_layers.empty()) {
-        critic_mlp_ = register_module("critic_mlp", build_block(shared_out_size, config.critic_layers, config.use_layer_norm));
+        critic_mlp_ = register_module("critic_mlp",
+                                      build_block(shared_out_size, config.critic_layers, config.use_layer_norm));
         critic_out_size = config.critic_layers.back();
     }
 
@@ -225,7 +205,8 @@ std::vector<ParamInfo> ActorCriticImpl::parameter_layout() const {
         ParamKind kind = ParamKind::HiddenWeight;
         if (item.value().dim() == 1) {
             kind = ParamKind::Vector;
-        } else if (is_head || std::find(input_weight_names_.begin(), input_weight_names_.end(), name) != input_weight_names_.end()) {
+        } else if (is_head || std::find(input_weight_names_.begin(), input_weight_names_.end(), name) !=
+                                  input_weight_names_.end()) {
             kind = ParamKind::IOWeight;
         }
 
@@ -259,47 +240,17 @@ void ActorCriticImpl::load_weights(const std::string& path) {
 }
 
 std::tuple<torch::Tensor, torch::Tensor> ActorCriticImpl::forward(torch::Tensor obs) {
-    torch::Tensor shared_features = obs;
-    if (shared_mlp_) {
-        shared_features = run_block(shared_mlp_, shared_features);
-    }
-
-    torch::Tensor actor_features = shared_features;
-    if (actor_mlp_) {
-        actor_features = run_block(actor_mlp_, actor_features);
-    }
-
-    torch::Tensor critic_features = shared_features;
-    if (critic_mlp_) {
-        critic_features = run_block(critic_mlp_, critic_features);
-    }
-
-    torch::Tensor logits = actor_head_->forward(actor_features);
-    torch::Tensor values = critic_head_->forward(critic_features);
-
-    return { logits, values };
+    const torch::Tensor shared = run_block(shared_mlp_, obs);
+    return { actor_head_->forward(run_block(actor_mlp_, shared)),
+             critic_head_->forward(run_block(critic_mlp_, shared)) };
 }
 
 torch::Tensor ActorCriticImpl::forward_actor(torch::Tensor obs) {
-    torch::Tensor shared_features = obs;
-    if (shared_mlp_) {
-        shared_features = run_block(shared_mlp_, shared_features);
-    }
-    if (actor_mlp_) {
-        shared_features = run_block(actor_mlp_, shared_features);
-    }
-    return actor_head_->forward(shared_features);
+    return actor_head_->forward(run_block(actor_mlp_, run_block(shared_mlp_, obs)));
 }
 
 torch::Tensor ActorCriticImpl::forward_critic(torch::Tensor obs) {
-    torch::Tensor shared_features = obs;
-    if (shared_mlp_) {
-        shared_features = run_block(shared_mlp_, shared_features);
-    }
-    if (critic_mlp_) {
-        shared_features = run_block(critic_mlp_, shared_features);
-    }
-    return critic_head_->forward(shared_features);
+    return critic_head_->forward(run_block(critic_mlp_, run_block(shared_mlp_, obs)));
 }
 
 std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> ActorCriticImpl::get_action_and_value(
@@ -335,13 +286,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> ActorCriticImpl::evaluat
 ) {
     auto [logits, values] = forward(obs);
 
-    // NOTE: action_masks is of bool type here so the cast is not needed.
-    torch::Tensor masked_logits = torch::where(
-        action_masks,
-        logits,
-        torch::tensor(-1e8f, logits.options())
-    );
-
+    torch::Tensor masked_logits = mask_logits(logits, action_masks);
     torch::Tensor log_softmax_logits = torch::log_softmax(masked_logits, -1);
     torch::Tensor log_probs = log_softmax_logits.gather(-1, actions.unsqueeze(-1)).squeeze(-1);
 
@@ -432,4 +377,4 @@ std::string describe_model_config(const ModelConfig& config) {
            ", ticks_per_step " + std::to_string(config.ticks_per_step);
 }
 
-} // namespace buta_ppo::rl 
+} // namespace buta_ppo::rl
