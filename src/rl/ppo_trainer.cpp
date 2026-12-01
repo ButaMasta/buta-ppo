@@ -40,10 +40,6 @@ PPOTrainer::PPOTrainer(PPOConfig config, ActorCritic actor_critic, torch::Device
     config_.lr_schedule.validate();
     lr_scale_ = torch::ones({}, torch::TensorOptions().device(device_).dtype(torch::kFloat32));
     optimizers_ = build_optimizers(layout, config_.optimizer, lr_scale_);
-    // std::cout << "Optimizers:\n";
-    // for (const auto& opt : optimizers_) {
-    //     std::cout << " | " << opt->describe() << "\n";
-    // }
 }
 
 void PPOTrainer::set_lr_scale(float scale) {

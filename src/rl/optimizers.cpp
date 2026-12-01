@@ -3,29 +3,20 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
+#include <memory>
 #include <numbers>
-#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace buta_ppo::rl {
 
 namespace {
 
-std::string join_names(const std::vector<std::string>& names) {
-    std::string out;
-    for (const auto& name : names) {
-        out += (out.empty() ? "" : ", ") + name;
-    }
-    return out;
-}
-
-/**
- * @brief Adam / AdamW via the fused multi-tensor kernels.
- *
- * Step counts live on the device so bias correction advances on every graph replay. So does the learning rate, through
- * the kernels' tensor-lr variant.
- */
+// Adam or AdamW through the fused multi-tensor kernels. Step counts and the lr are device tensors, so bias correction
+// and a new lr scale take effect on every graph replay.
 class FusedAdamOptimizer final : public GraphSafeOptimizer {
 private:
     OptimizerSpec spec_;
@@ -33,7 +24,7 @@ private:
     std::vector<torch::Tensor> params_;
     torch::Tensor lr_scale_;
     torch::Tensor lr_; // spec_.lr * lr_scale_, refilled every step.
-    std::vector<torch::Tensor> grads_; // Refilled each step within reserved capacity.
+    std::vector<torch::Tensor> grads_; // Refilled every step without reallocating.
     std::vector<torch::Tensor> exp_avgs_;
     std::vector<torch::Tensor> exp_avg_sqs_;
     std::vector<torch::Tensor> state_steps_;
@@ -59,7 +50,7 @@ public:
         }
 
         torch::_foreach_add_(state_steps_, 1);
-        // In float32, as the kernels use a scalar lr: at scale 1 it's exactly spec_.lr.
+        // float32, the precision the kernels apply it in, so at scale 1 it's exactly `spec_.lr`.
         lr_.copy_(lr_scale_).mul_(spec_.lr);
         if (spec_.type == OptimizerType::AdamW) {
             at::_fused_adamw_(params_, grads_, exp_avgs_, exp_avg_sqs_, {}, state_steps_, lr_, spec_.beta1,
@@ -79,21 +70,10 @@ public:
         }
         return state;
     }
-
-    std::string describe() const override {
-        std::ostringstream out;
-        out << (spec_.type == OptimizerType::AdamW ? "AdamW" : "Adam") << "(lr=" << spec_.lr
-            << ", wd=" << spec_.weight_decay << ", betas=(" << spec_.beta1 << ", " << spec_.beta2
-            << "), eps=" << spec_.eps << ") on " << names_.size() << " tensors: " << join_names(names_);
-        return out.str();
-    }
 };
 
-/**
- * @brief Muon: momentum orthogonalized by Newton-Schulz iteration, for 2D hidden weight matrices.
- *
- * Follows torch.optim.Muon. Every op runs on the device with fixed shapes, and there is no step counter.
- */
+// Muon, after torch.optim.Muon. Momentum orthogonalized by a Newton-Schulz iteration, for 2D hidden weight matrices.
+// Every op runs on the device with fixed shapes, and there's no step counter.
 class MuonOptimizer final : public GraphSafeOptimizer {
 private:
     OptimizerSpec spec_;
@@ -102,8 +82,8 @@ private:
     std::vector<torch::Tensor> momentum_buffers_;
     std::vector<double> adjusted_lrs_; // lr scaled for each matrix's shape.
     torch::Tensor lr_scale_;
-    // Refilled every step from lr_scale_: each matrix's negated step size and the weight decay factor. In float64, so
-    // they round to float32 in the kernels as the scalars they replace did, and scale 1 updates exactly as before.
+    // Each matrix's negated step size and the weight decay factor, refilled from `lr_scale_` every step. float64, so
+    // `lr * scale` is rounded to float32 once, in the kernel.
     std::vector<torch::Tensor> neg_lrs_;
     torch::Tensor decay_;
 
@@ -132,7 +112,8 @@ public:
         decay_ = torch::empty({}, scalar_opts);
         for (size_t i = 0; i < params_.size(); ++i) {
             const torch::Tensor& p = params_[i];
-            TORCH_CHECK(p.dim() == 2, "Muon requires 2D weight matrices, but '", names_[i], "' has ", p.dim(), " dims.");
+            TORCH_CHECK(p.dim() == 2, "Muon requires 2D weight matrices, but '", names_[i], "' has ", p.dim(),
+                        " dims.");
             momentum_buffers_.push_back(torch::zeros_like(p));
 
             const double rows = static_cast<double>(p.size(0));
@@ -161,8 +142,8 @@ public:
                 decay_.copy_(lr_scale_).mul_(-static_cast<double>(spec_.lr) * spec_.weight_decay).add_(1.0);
                 p.mul_(decay_);
             }
-            // p -= adjusted lr * scale * ortho. addcmul computes in float32 like add's alpha, where multiplying ortho by
-            // the lr first would round the step to ortho's bf16.
+            // p -= adjusted lr * scale * ortho. addcmul computes in float32, where multiplying ortho by the lr first
+            // would round the step to ortho's bf16.
             neg_lrs_[i].copy_(lr_scale_).mul_(-adjusted_lrs_[i]);
             p.addcmul_(ortho, neg_lrs_[i]);
         }
@@ -174,15 +155,6 @@ public:
             state.emplace_back("momentum_buffer." + names_[i], momentum_buffers_[i]);
         }
         return state;
-    }
-
-    std::string describe() const override {
-        std::ostringstream out;
-        out << "Muon(lr=" << spec_.lr << ", wd=" << spec_.weight_decay << ", momentum=" << spec_.momentum
-            << ", nesterov=" << (spec_.nesterov ? "true" : "false") << ", ns_steps=" << spec_.ns_steps
-            << ", lr_scale=" << (spec_.muon_lr_scale == MuonLrScale::MatchAdamW ? "match_adamw" : "original")
-            << ") on " << names_.size() << " tensors: " << join_names(names_);
-        return out.str();
     }
 };
 
@@ -226,7 +198,8 @@ float LrSchedule::scale_at(int64_t steps) const {
     switch (shape) {
         case Shape::Linear:      return static_cast<float>(from + (to - from) * t);
         case Shape::Exponential: return static_cast<float>(from * std::pow(to / from, t));
-        case Shape::Cosine:      return static_cast<float>(to + (from - to) * 0.5 * (1.0 + std::cos(std::numbers::pi * t)));
+        case Shape::Cosine:
+            return static_cast<float>(to + (from - to) * 0.5 * (1.0 + std::cos(std::numbers::pi * t)));
         case Shape::Constant:    break;
     }
     return start_scale;
@@ -238,8 +211,9 @@ void LrSchedule::validate() const {
         throw std::invalid_argument("LrSchedule scales must be positive and finite.");
     }
     if (shape != Shape::Constant && (start_steps < 0 || end_steps <= start_steps)) {
-        throw std::invalid_argument("An LrSchedule that changes must start at 0 steps or later and end after it starts (" +
-                                    std::to_string(start_steps) + " to " + std::to_string(end_steps) + ").");
+        throw std::invalid_argument("An LrSchedule that changes must start at 0 steps or later and end after it "
+                                    "starts (" + std::to_string(start_steps) + " to " + std::to_string(end_steps) +
+                                    ").");
     }
 }
 
@@ -274,7 +248,8 @@ std::vector<std::unique_ptr<GraphSafeOptimizer>> build_optimizers(
     std::vector<std::unique_ptr<GraphSafeOptimizer>> optimizers;
     for (auto& b : buckets) {
         if (b.spec.type == OptimizerType::Muon) {
-            optimizers.push_back(std::make_unique<MuonOptimizer>(b.spec, std::move(b.names), std::move(b.params), lr_scale));
+            optimizers.push_back(std::make_unique<MuonOptimizer>(b.spec, std::move(b.names), std::move(b.params),
+                                                                 lr_scale));
         } else {
             optimizers.push_back(std::make_unique<FusedAdamOptimizer>(b.spec, std::move(b.names), std::move(b.params),
                                                                       lr_scale));

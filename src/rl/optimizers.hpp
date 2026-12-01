@@ -3,13 +3,13 @@
 
 #include "actor_critic.hpp"
 
-#include <torch/torch.h>
-
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <torch/torch.h>
 
 namespace buta_ppo::rl {
 
@@ -22,8 +22,8 @@ enum class OptimizerType { Adam, AdamW, Muon };
  * @brief How Muon scales its learning rate for each matrix shape.
  */
 enum class MuonLrScale {
-    MatchAdamW, // 0.2 * sqrt(max(rows, cols)): matches AdamW's update RMS so AdamW-scale lrs carry over.
-    Original    // sqrt(max(1, rows / cols)): the original scaling, which expects much larger lrs (~0.02).
+    MatchAdamW, // 0.2 * sqrt(max(rows, cols)), which matches AdamW's update RMS, so AdamW-scale lrs carry over.
+    Original    // sqrt(max(1, rows / cols)), the original scaling. Expects much larger lrs (~0.02).
 };
 
 /**
@@ -32,14 +32,14 @@ enum class MuonLrScale {
 struct OptimizerSpec {
     OptimizerType type = OptimizerType::Adam;
     float lr = 3e-4f;
-    float weight_decay = 0.0f; // Adam: L2 added to the gradient. AdamW/Muon: decoupled decay.
+    float weight_decay = 0.0f; // L2 added to the gradient with Adam, decoupled decay with AdamW and Muon.
 
-    // Adam / AdamW.
+    // Adam and AdamW only.
     float beta1 = 0.9f;
     float beta2 = 0.999f;
     float eps = 1e-8f;
 
-    // Muon. Defaults match torch.optim.Muon.
+    // Muon only. Defaults match torch.optim.Muon.
     float momentum = 0.95f;
     bool nesterov = true;
     int ns_steps = 5;
@@ -57,10 +57,7 @@ struct SectionOptimizer {
     OptimizerSpec vectors;        // Biases and LayerNorm parameters.
 
     /**
-     * @brief Sets the learning rate of all three groups in this section.
-     *
-     * @param lr The learning rate.
-     * @return This section, for chaining.
+     * @brief Sets all three groups' learning rate. Returns `*this` for chaining.
      */
     SectionOptimizer& with_lr(float lr) {
         hidden_weights.lr = lr;
@@ -140,63 +137,41 @@ struct LrSchedule {
     [[nodiscard]] static LrSchedule linear(int64_t start_steps, int64_t end_steps, float start_scale, float end_scale) {
         return {Shape::Linear, start_steps, end_steps, start_scale, end_scale};
     }
-    [[nodiscard]] static LrSchedule exponential(int64_t start_steps, int64_t end_steps, float start_scale, float end_scale) {
+    [[nodiscard]] static LrSchedule exponential(int64_t start_steps, int64_t end_steps, float start_scale,
+                                                float end_scale) {
         return {Shape::Exponential, start_steps, end_steps, start_scale, end_scale};
     }
     [[nodiscard]] static LrSchedule cosine(int64_t start_steps, int64_t end_steps, float start_scale, float end_scale) {
         return {Shape::Cosine, start_steps, end_steps, start_scale, end_scale};
     }
 
-    /**
-     * @brief The scale at `steps` lifetime steps.
-     */
+    // The scale at `steps` lifetime steps.
     [[nodiscard]] float scale_at(int64_t steps) const;
 
-    /**
-     * @throws std::invalid_argument If a scale isn't positive and finite, or a changing schedule doesn't end after it
-     *         starts.
-     */
+    // Throws std::invalid_argument if a scale isn't positive and finite, or a changing schedule doesn't end after it
+    // starts.
     void validate() const;
 
     bool operator==(const LrSchedule&) const = default;
 };
 
-/**
- * @brief An optimizer whose step only issues device work, so it can be captured in a CUDA graph and replayed.
- *
- * Its learning rates are multiplied by a device scalar (see `LrSchedule`), read at every step, so a captured graph
- * picks up a new scale on its next replay.
- */
+// An optimizer whose step only queues device work, so it can be captured in a CUDA graph and replayed. Its learning
+// rates are multiplied by a device scalar (see `LrSchedule`) read at every step, so a replay picks up a new scale.
 class GraphSafeOptimizer {
 public:
     virtual ~GraphSafeOptimizer() = default;
 
-    /**
-     * @brief Applies one update using the current gradients of this optimizer's parameters.
-     */
+    // One update from the current gradients.
     virtual void step() = 0;
 
-    /**
-     * @brief All state tensors, keyed `<state>.<parameter name>`, for checkpointing and warmup backup.
-     */
+    // Every state tensor, keyed `<state>.<parameter name>`, for checkpoints and the backup around graph warmup.
     [[nodiscard]] virtual std::vector<std::pair<std::string, torch::Tensor>> named_state() const = 0;
-
-    /**
-     * @brief A one-line summary of the optimizer type, hyperparameters, and parameters.
-     */
-    [[nodiscard]] virtual std::string describe() const = 0;
 };
 
-/**
- * @brief Assigns every parameter its spec from the config and builds one optimizer per distinct spec.
- *
- * @param layout The classified parameters of the network.
- * @param config The optimizer config.
- * @param lr_scale A 0-dim float32 tensor on the parameters' device that every learning rate is multiplied by. Its
- *                 value is read at every step; the tensor itself must stay the same one.
- * @return The optimizers, which together cover every parameter exactly once.
- * @throws std::invalid_argument If Muon is set on a non-hidden group or a learning rate isn't positive.
- */
+// One optimizer per distinct spec in `config`, together covering every parameter in `layout` once. `lr_scale` is a
+// 0-dim float32 tensor on the parameters' device that every learning rate is multiplied by. Its value may change
+// between steps but the tensor must stay the same one. Throws std::invalid_argument if a learning rate isn't positive,
+// or Muon is set on a non-hidden group or with `ns_steps` below 1.
 [[nodiscard]] std::vector<std::unique_ptr<GraphSafeOptimizer>> build_optimizers(
     const std::vector<ParamInfo>& layout,
     const OptimizerConfig& config,
