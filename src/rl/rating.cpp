@@ -16,7 +16,7 @@ double sigmoid(double x) {
 } // namespace
 
 RatingFit fit_learner_rating(const std::vector<AnchorResult>& anchors, double start_rating, int virtual_draws) {
-    // W: the learner's actual wins, counting each draw (real or virtual) as half a win.
+    // The learner's actual wins, counting each draw (real or virtual) as half a win.
     double actual_wins = 0.0;
     double total_games = 0.0;
     for (const AnchorResult& a : anchors) {
@@ -27,6 +27,7 @@ RatingFit fit_learner_rating(const std::vector<AnchorResult>& anchors, double st
         throw std::invalid_argument("fit_learner_rating: no finite solution for the given actual wins.");
     }
 
+    // Newton's method on expected wins = actual wins. Far from the solution the curve is flat, so the step is capped.
     double r = start_rating;
     for (int step = 0; step < 100; step++) {
         double expected_wins = 0.0;
@@ -36,10 +37,10 @@ RatingFit fit_learner_rating(const std::vector<AnchorResult>& anchors, double st
             double p = sigmoid(r - a.rating);
             double n_p = n * p;
             expected_wins += n_p;
-            info += n_p * ( 1 - p );
+            info += n_p * (1 - p);
         }
 
-        double move = (-1 * (expected_wins - actual_wins)) / info;
+        double move = (actual_wins - expected_wins) / info;
         move = std::clamp(move, -1.0, 1.0);
         r += move;
         if (std::abs(move) < 1e-6) {
