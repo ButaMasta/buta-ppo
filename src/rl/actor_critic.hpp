@@ -16,8 +16,8 @@ namespace buta_ppo::rl {
  * three can be empty. The runner fills in `obs_size` and `action_size` from the obs builder and action parser.
  */
 struct ActorCriticConfig {
-    int64_t obs_size;
-    int64_t action_size;
+    int64_t obs_size = 0;
+    int64_t action_size = 0;
 
     std::vector<int64_t> shared_layers;
     std::vector<int64_t> actor_layers;
