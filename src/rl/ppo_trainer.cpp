@@ -156,8 +156,9 @@ void PPOTrainer::execute_minibatch_graph_logic() {
 
         // Policy-change diagnostics: how far the current policy has moved from the rollout policy on this minibatch.
         // Approx KL uses the low-variance (ratio - 1) - log(ratio) estimator, which is always >= 0.
-        torch::Tensor approx_kl = ((ratio - 1.0f) - log_ratio).mean();
-        torch::Tensor clip_fraction = ((ratio - 1.0f).abs() > config_.clip_ratio).to(torch::kFloat32).mean();
+        torch::Tensor ratio_change = ratio - 1.0f;
+        torch::Tensor approx_kl = (ratio_change - log_ratio).mean();
+        torch::Tensor clip_fraction = (ratio_change.abs() > config_.clip_ratio).to(torch::kFloat32).mean();
 
         torch::Tensor pg_loss1 = static_mb_advantages_ * ratio;
         torch::Tensor pg_loss2 =
@@ -168,7 +169,8 @@ void PPOTrainer::execute_minibatch_graph_logic() {
         torch::Tensor value_loss = torch::nn::functional::mse_loss(new_values.squeeze(-1), static_mb_returns_);
 
         // Entropy Bonus.
-        torch::Tensor entropy_loss = -entropy.mean() * config_.entropy_coef;
+        torch::Tensor mean_entropy = entropy.mean();
+        torch::Tensor entropy_loss = -mean_entropy * config_.entropy_coef;
 
         // Entropy as a fraction of its maximum, ln(valid actions), per sample. Unlike the raw entropy, it doesn't
         // change with how many actions the masks allow. A sample with one valid action has zero entropy, so the
@@ -183,7 +185,7 @@ void PPOTrainer::execute_minibatch_graph_logic() {
         static_approx_kl_.copy_(approx_kl.detach());
         static_clip_fraction_.copy_(clip_fraction.detach());
         static_value_loss_.copy_(value_loss.detach());
-        static_entropy_.copy_(entropy.mean().detach());
+        static_entropy_.copy_(mean_entropy.detach());
         static_normalized_entropy_.copy_(normalized_entropy);
     }
 
