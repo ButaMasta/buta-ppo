@@ -36,23 +36,26 @@ Approx KL and clip fraction are measured during each minibatch's forward pass, b
 
 Normalized entropy is each sample's entropy divided by its maximum, `ln(valid actions)`, averaged over the rollout. It runs from 0 (always the same action) to 1 (uniformly random over the actions the mask allows). The raw entropy also moves when the mix of masks changes, for example with more time in the air (about twice as many valid actions as on the ground) or more time without boost. Normalized entropy only moves when the policy itself becomes more or less random.
 
-To view the logs with TensorBoard:
+To view the logs with TensorBoard, from the project root:
 
-1. **Create a Virtual Environment** anywhere you like, and activate it. Activation has to be repeated in every new terminal, and the `activate` file depends on your shell.
+1. **Create a Virtual Environment** and activate it. Activation has to be repeated in every new terminal, and the `activate` file depends on your shell.
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-```
-On Windows, in a command prompt:
-```bat
-py -m venv .venv
-.venv\Scripts\activate
 ```
 2. **Install TensorBoard:**
 ```bash
 pip install tensorboard
 ```
-3. **Run TensorBoard:**
+3. **Run TensorBoard**, then open `http://localhost:6006/` in a browser:
 ```bash
-tensorboard --logdir=/path/to/logs --host 0.0.0.0 --port=6006
+tensorboard --logdir logs
+```
+To open it from another machine, add `--host 0.0.0.0`, which serves it to your whole network.
+
+On Windows, run the virtual environment's programs by path instead of activating it, which works in a command prompt and in PowerShell (PowerShell refuses to run the activation script until scripts are allowed):
+```bat
+py -m venv .venv
+.venv\Scripts\pip install tensorboard
+.venv\Scripts\tensorboard --logdir logs
 ```

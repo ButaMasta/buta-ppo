@@ -73,7 +73,7 @@ def cpu_libtorch_url(target_os, version):
 def target_libtorch(target_os):
     """The LibTorch to build the bot against, and the variable it came from. The bot runs on the CPU, so it's built
     against a CPU LibTorch for its OS: for this OS, LIBTORCH_CPU, falling back to LIBTORCH (training's CUDA LibTorch
-    works too, but puts the CUDA runtime in bot/libs/); for a Windows bot built on Linux, LIBTORCH_WINDOWS. bot/build.rs
+    works too, but puts CUDA libraries in bot/libs/); for a Windows bot built on Linux, LIBTORCH_WINDOWS. bot/build.rs
     picks it the same way."""
     version = libtorch_version(os.environ.get("LIBTORCH", "")) or "<version>"
     if target_os == host_os():
@@ -336,7 +336,7 @@ def deploy():
     torch_lib_dir = libtorch / "lib"
     print(f"Building against the LibTorch in {libtorch_var}: {libtorch}")
     if is_cuda_libtorch(libtorch):
-        print("  It's a CUDA build, which works, but bot/libs/ also gets the CUDA runtime, which the bot doesn't use. "
+        print("  It's a CUDA build, which works, but bot/libs/ also gets CUDA libraries the bot doesn't use. "
               "LIBTORCH_CPU names a CPU LibTorch instead.")
     if cross:
         check_cross_tools(args.accept_msvc_license)

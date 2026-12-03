@@ -14,9 +14,9 @@ CMake checks for the common LibTorch mistakes and stops with a message saying wh
 
 Some problems it can't catch:
 
-- **"No CMAKE_CXX_COMPILER could be found":** CMake ran outside a Visual Studio developer environment. Delete `build`, then configure again from the **x64 Native Tools Command Prompt for VS 2022**. The Start menu's Developer PowerShell sets up the 32-bit tools by default. To use PowerShell, run `Launch-VsDevShell.ps1 -Arch amd64 -HostArch amd64` from Visual Studio's `Common7\Tools` directory instead.
+- **"No CMAKE_CXX_COMPILER could be found", or `cmake` "is not recognized":** CMake ran outside a Visual Studio developer environment (the second when Visual Studio's CMake is the only one installed). Configure again from the **x64 Native Tools Command Prompt for VS 2022**; the failed `build` directory doesn't need deleting. The Start menu's Developer PowerShell sets up the 32-bit tools by default. To use PowerShell, run `Launch-VsDevShell.ps1 -Arch amd64 -HostArch amd64` from Visual Studio's `Common7\Tools` directory instead.
 - **Building from Git Bash:** Git Bash puts its own `link` command ahead of Visual Studio's linker, so the Rust build fails calling `/usr/bin/link`. Build from the command prompt above.
-- **`cl : command line error D8016: '/RTC1' and '/O2' command-line options are incompatible`:** something configured `build` with the Debug build type, such as Visual Studio's Open Folder or VS Code's CMake Tools. The project sets its own flags and needs no build type, so configure from the command line with `cmake -G Ninja -B build` (after deleting `build`).
+- **`cl : Command line error D8016 : '/RTC1' and '/O2' command-line options are incompatible`:** something configured `build` with the Debug build type, such as Visual Studio's Open Folder or VS Code's CMake Tools. The project sets its own flags and needs no build type, so configure from the command line with `cmake -G Ninja -B build` (after deleting `build`).
 - **`buta_ppo.exe` reports a missing `VCRUNTIME140_THREADS.dll`:** LibTorch needs a recent Visual C++ runtime. Visual Studio installs one; otherwise install the latest from Microsoft (`https://aka.ms/vc14/vc_redist.x64.exe`).
 
 Python is usually started with `py` on Windows, as in `py deploy.py`.

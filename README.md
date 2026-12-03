@@ -41,7 +41,7 @@ Each update runs through the following stages:
 * **CMake and Ninja:** CMake 3.20 or higher, and Ninja. On Windows, Visual Studio's C++ workload includes both.
 * **Rust Toolchain:** Cargo with Rust 1.95 or newer (RocketSim's minimum), installed with [rustup](https://rustup.rs). On Windows, use its default MSVC toolchain.
 * **RocketSim Viewer:** Only for watching the bot in [Visualizer Mode](docs/visualizer.md): `cargo binstall rocketsim-viewer@0.3.3` (prebuilt, needs [cargo-binstall](https://github.com/cargo-bins/cargo-binstall)) or `cargo install --locked rocketsim_viewer --version 0.3.3`.
-* **Collision Meshes:** Rocket League arena geometry placed in `assets/collision_meshes/`. See RocketSim's documentation for how to obtain them.
+* **Collision Meshes:** Rocket League's arena geometry, dumped from the game with [RLArenaCollisionDumper](https://github.com/ZealanL/RLArenaCollisionDumper) (a Windows program, run while Rocket League is open in free play). Place the Soccar meshes (16 `.cmf` files) in `assets/collision_meshes/soccar/`, the layout [RocketSim's README](https://github.com/ZealanL/RocketSim/tree/v3-rust#prepare-the-collision-meshes) describes.
 * **Python 3:** For TensorBoard and `deploy.py`.
 
 Tested with:
@@ -53,7 +53,7 @@ Tested with:
 | LibTorch | 2.15.0 (CUDA 13.4 build) | 2.15.0 (CUDA 13.4 build) |
 | CUDA Toolkit | 13.5 | 13.4 |
 | Compiler | GCC 16.2 | MSVC 19.44 (Visual Studio 2022 17.14) |
-| CMake | 4.5 | 4.5 |
+| CMake | 4.5 | 3.31 (Visual Studio's) and 4.5 |
 | Rust | 1.100 | 1.100 |
 
 ## Build Instructions
@@ -82,7 +82,7 @@ CMake reads it when it configures and remembers the path, so later builds work w
 
 2. **Add the Collision Meshes:** Place your `collision_meshes/` directory inside `assets/` (create `assets/` first). The `logs/` and `checkpoints/` directories are created on the first run.
 
-3. **Configure and Build:** On Windows, run these from the **x64 Native Tools Command Prompt for VS 2022** (in the Start menu), which sets up the compiler. Configuring from a plain terminal fails and leaves a broken `build` directory; delete it before trying again.
+3. **Configure and Build:** Run these from the project root. On Windows, run them from the **x64 Native Tools Command Prompt for VS 2022** (in the Start menu), which sets up the compiler. It opens in Visual Studio's folder, so change to the project first, e.g. `cd /d C:\path\to\buta-ppo`. Configuring from a plain terminal fails; run the same command again from that prompt.
 ```bash
 cmake -G Ninja -B build
 ninja -C build

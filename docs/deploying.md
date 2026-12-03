@@ -37,7 +37,7 @@ The bot runs on the CPU, so it's built against a CPU LibTorch for the OS it runs
 
 The CPU LibTorch downloads are `https://download.pytorch.org/libtorch/cpu/libtorch-shared-with-deps-<version>%2Bcpu.zip` for Linux and `https://download.pytorch.org/libtorch/cpu/libtorch-win-shared-with-deps-<version>%2Bcpu.zip` for Windows, with `<version>` the LibTorch version you train with.
 
-Without `LIBTORCH_CPU`, a bot for this OS is built against `LIBTORCH`. Training's CUDA LibTorch works too and plays the same, but `bot/libs/` then also gets the CUDA runtime, which the bot doesn't use (on Linux, 441 MB in all against 425 MB with the CPU LibTorch). `LIBTORCH_WINDOWS` is only for building on Linux: on Windows, `deploy.py` stops with an error if it's set. `deploy.py` prints which LibTorch it builds against, and warns if its version differs from `LIBTORCH`'s.
+Without `LIBTORCH_CPU`, a bot for this OS is built against `LIBTORCH`. Training's CUDA LibTorch works too and plays the same, but `bot/libs/` then also gets CUDA libraries the bot doesn't use: the CUDA runtime on Linux (441 MB in all against 425 MB with the CPU LibTorch), only CUPTI on Windows (3 MB more). `LIBTORCH_WINDOWS` is only for building on Linux: on Windows, `deploy.py` stops with an error if it's set. `deploy.py` prints which LibTorch it builds against, and warns if its version differs from `LIBTORCH`'s.
 
 ## Windows
 
