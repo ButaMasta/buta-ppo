@@ -2,6 +2,7 @@
 #include "rocketsim_env.hpp"
 #include "buta_ppo/ffi.h"
 #include "platform/timing.hpp"
+#include "util/game_constants.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -222,7 +223,6 @@ bool RocketSimEnv::advance_tick(int tick, StepProgress& progress) {
     ffi::step_arena(arena_);
     ffi::get_arena_state(arena_, arena_state_);
 
-    // Real time in the viewer: one tick is 1/120 s.
     if (render_) [[unlikely]] {
         pace_render_tick();
     }
@@ -270,7 +270,6 @@ bool RocketSimEnv::advance_tick(int tick, StepProgress& progress) {
 
 void RocketSimEnv::pace_render_tick() {
     using Clock = std::chrono::steady_clock;
-    constexpr int64_t TICKS_PER_SECOND = 120;
     // Further behind than this, e.g. after a stall, the schedule starts over rather than rushing through the ticks it
     // missed.
     constexpr auto MAX_LAG = std::chrono::milliseconds(100);
@@ -279,8 +278,8 @@ void RocketSimEnv::pace_render_tick() {
     // ticks' work (physics, the viewer, the policy every step) and the sleeps' overshoot don't add to the period.
     const Clock::time_point now = Clock::now();
     render_schedule_ticks_++;
-    const Clock::time_point due =
-        render_schedule_start_ + std::chrono::nanoseconds(render_schedule_ticks_ * 1'000'000'000 / TICKS_PER_SECOND);
+    const Clock::time_point due = render_schedule_start_ +
+        std::chrono::nanoseconds(render_schedule_ticks_ * 1'000'000'000 / util::game::TICKS_PER_SECOND);
     // Also how the first tick starts the schedule: until then its start is the clock's epoch.
     if (now - due > MAX_LAG) {
         render_schedule_start_ = now;
