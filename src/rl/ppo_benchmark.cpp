@@ -293,7 +293,8 @@ void PPORunner::run_benchmark(const std::atomic<bool>& stop_flag) {
         std::string answer;
         std::getline(std::cin, answer);
         if (stop_flag || (answer != "y" && answer != "Y" && answer != "yes")) {
-            std::cout << "Benchmark cancelled.\n";
+            // Ctrl+C at the prompt ends the line without a newline.
+            std::cout << (stop_flag ? "\n" : "") << "Benchmark cancelled.\n";
             return;
         }
     }
@@ -305,7 +306,7 @@ void PPORunner::run_benchmark(const std::atomic<bool>& stop_flag) {
             for (size_t k = 0; k < candidates.size(); k++) {
                 const size_t i = round % 2 == 0 ? k : candidates.size() - 1 - k;
                 Candidate& c = candidates[i];
-                if (stop_flag) return false;
+                if (stop_flag) break;
                 if (!c.skip_reason.empty()) continue;
 
                 // A config this env count or setup can't run, like too few PFSP envs per group, is skipped and listed.
@@ -332,7 +333,9 @@ void PPORunner::run_benchmark(const std::atomic<bool>& stop_flag) {
                 runner.reset();
                 c10::cuda::CUDACachingAllocator::emptyCache();
             }
+            if (stop_flag) break;
         }
+        // Also on a stop, so the results print on a clean line from an unpinned thread.
         unpin_main();
         std::cout << "\r" << std::string(48, ' ') << "\r";
         return !stop_flag;
