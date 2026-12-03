@@ -4,7 +4,7 @@ buta-ppo is a C++ reinforcement learning framework implementing Proximal Policy 
 
 My main goal with this framework was to make use seamless and speeds respectable. Comparing against my own experience with [GigaLearn](https://github.com/ZealanL/GigaLearnCPP-Leak) I can confidently say it's at least four times as fast. As for training stability and quality though I cannot say as this project is so new I have not extensively tested it though there are some bots which have surpassed nexto level utilizing this framework already.
 
-For reference, the demo configuration in `src/main.cpp` (1v1, 2v2, and 3v3, 500 envs, a ~6M parameter network, PFSP enabled, unpinned) trains at about 580k steps per second with a fresh policy, and about 550k once the bot begins to properly interact with the ball, on an i5-14600K with an RTX 5070. Steps here are agent steps: each learner car's step counts once, so a 1v1 env step is two steps, or one when a PFSP opponent drives the other car. The console's `Total SPS` and TensorBoard's `Performance/Total_SPS` count the same way.
+For reference, the demo configuration in `src/main.cpp` (1v1, 2v2, and 3v3, 500 envs, a ~6M parameter network, PFSP enabled, unpinned) trains at about 510k steps per second with a fresh policy on Linux, and about 480k on Windows, on an i5-14600K with an RTX 5070 at stock clocks. Steps here are agent steps: each learner car's step counts once, so a 1v1 env step is two steps, or one when a PFSP opponent drives the other car. The console's `Total SPS` and TensorBoard's `Performance/Total_SPS` count the same way.
 
 ## Features
 
@@ -34,30 +34,31 @@ Each update runs through the following stages:
 
 ## Prerequisites
 
-* **OS & Compiler:** Linux with a C++20 compiler (GCC or Clang). The RLBot bot can also be built for Windows, on Windows or from Linux, see [Deploying to RLBot](docs/deploying.md#windows).
+* **OS & Compiler:** Linux with a C++20 compiler (GCC or Clang), or Windows 11 with Visual Studio 2022 or its Build Tools, with the "Desktop development with C++" workload. Windows 10 is untested.
 * **GPU:** An NVIDIA GPU with CUDA. CPU training is not supported. Training runs in bf16, so an Ampere (RTX 30-series) or newer GPU is recommended. Older GPUs are untested.
-* **LibTorch:** The CUDA-enabled C++ distribution, located through the `LIBTORCH` environment variable (see [Build Instructions](#build-instructions)). The trainer relies on recent LibTorch internals (fused optimizer kernels, CUDA graphs), so older versions may not build.
-* **CUDA Toolkit:** A version compatible with your LibTorch build, needed when CMake configures LibTorch.
-* **CMake:** Version 3.20 or higher. Ninja is recommended.
-* **Rust Toolchain:** Cargo with Rust 1.95 or newer (RocketSim's minimum).
+* **LibTorch:** The CUDA-enabled C++ distribution (on Windows, the Release build, not the Debug one), located through the `LIBTORCH` environment variable (see [Build Instructions](#build-instructions)). The trainer relies on recent LibTorch internals (fused optimizer kernels, CUDA graphs), so older versions may not build.
+* **CUDA Toolkit:** The same major version as your LibTorch build (CUDA 13.x for a `+cu134` LibTorch), needed when CMake configures LibTorch.
+* **CMake and Ninja:** CMake 3.20 or higher, and Ninja. On Windows, Visual Studio's C++ workload includes both.
+* **Rust Toolchain:** Cargo with Rust 1.95 or newer (RocketSim's minimum), installed with [rustup](https://rustup.rs). On Windows, use its default MSVC toolchain.
 * **RocketSim Viewer:** Only for watching the bot in [Visualizer Mode](docs/visualizer.md): `cargo binstall rocketsim-viewer@0.3.3` (prebuilt, needs [cargo-binstall](https://github.com/cargo-bins/cargo-binstall)) or `cargo install --locked rocketsim_viewer --version 0.3.3`.
 * **Collision Meshes:** Rocket League arena geometry placed in `assets/collision_meshes/`. See RocketSim's documentation for how to obtain them.
 * **Python 3:** For TensorBoard and `deploy.py`.
 
 Tested with:
 
-| Component | Version |
-|---|---|
-| GPU | RTX 5070 |
-| LibTorch | 2.15.0 (CUDA 13.4 build) |
-| CUDA Toolkit | 13.4 |
-| GCC | 16.2 |
-| CMake | 4.4 |
-| Rust | 1.99 |
+| Component | Linux | Windows |
+|---|---|---|
+| OS | Arch-based | Windows 11 25H2 |
+| GPU and driver | RTX 5070, 620.73 | RTX 5070, 621.24 |
+| LibTorch | 2.15.0 (CUDA 13.4 build) | 2.15.0 (CUDA 13.4 build) |
+| CUDA Toolkit | 13.5 | 13.4 |
+| Compiler | GCC 16.2 | MSVC 19.44 (Visual Studio 2022 17.14) |
+| CMake | 4.5 | 4.5 |
+| Rust | 1.100 | 1.100 |
 
 ## Build Instructions
 
-CMake fetches the remaining C++ dependencies and builds the Rust FFI bridge as part of the build.
+CMake builds the Rust FFI bridge as part of the build. There are no other C++ dependencies to install.
 
 0. **Clone the Repository:** The `stable` branch always points to the latest release, while `main` has in-progress development.
 ```bash
@@ -66,28 +67,36 @@ cd buta-ppo
 ```
 To use a specific release instead, clone its tag, e.g. `git clone -b v0.3.0 https://github.com/ButaMasta/buta-ppo.git`.
 
-1. **Set the LibTorch Path:** Set the `LIBTORCH` environment variable to your LibTorch directory, the one containing `lib/` and `share/`. Add it to your shell's config so it persists:
+1. **Set the LibTorch Path:** Set the `LIBTORCH` environment variable to your LibTorch directory, the one containing `lib/` and `share/`, so it persists.
+
+Linux, in your shell's config:
 ```bash
 export LIBTORCH=/path/to/libtorch         # bash / zsh, e.g. in ~/.bashrc
 set -Ux LIBTORCH /path/to/libtorch        # fish, saved automatically
 ```
+Windows, once, then open a new terminal, since `setx` only applies to terminals opened afterwards:
+```bat
+setx LIBTORCH C:\path\to\libtorch
+```
 CMake reads it when it configures and remembers the path, so later builds work without it. `deploy.py` needs it set whenever you run it. To switch to a different LibTorch, set `LIBTORCH` to the new path and run the configure command in step 3 again.
 
-2. **Add the Collision Meshes:** Place your `collision_meshes/` directory inside `assets/`. The `logs/` and `checkpoints/` directories are created on the first run.
-```bash
-mkdir -p assets
-```
-3. **Configure and Build:**
+2. **Add the Collision Meshes:** Place your `collision_meshes/` directory inside `assets/` (create `assets/` first). The `logs/` and `checkpoints/` directories are created on the first run.
+
+3. **Configure and Build:** On Windows, run these from the **x64 Native Tools Command Prompt for VS 2022** (in the Start menu), which sets up the compiler. Configuring from a plain terminal fails and leaves a broken `build` directory; delete it before trying again.
 ```bash
 cmake -G Ninja -B build
 ninja -C build
 ```
+On Windows, the first build copies LibTorch's DLLs (about 3 GB) next to `buta_ppo.exe`, once per LibTorch version.
+
 4. **Subsequent Builds:** From the project root you only need to run:
 ```bash
 ninja -C build
 ```
 
-For a debug build, swap the commented `-g -O0` `target_compile_options` blocks in `CMakeLists.txt`.
+For a debug build, swap your compiler's commented Debug `target_compile_options` block in `CMakeLists.txt` for its Release one (`-g -O0` for GCC and Clang, `/Od /Zi` for MSVC).
+
+On Windows, see [Windows](docs/windows.md) for the setup problems CMake reports and how to fix them, and what to expect from training there.
 
 ### Updating
 
@@ -103,7 +112,8 @@ ninja -C build
 
 Run the compiled binary from the project root, so the relative paths to `assets/`, `checkpoints/`, and `logs/` resolve:
 ```bash
-./build/buta_ppo
+./build/buta_ppo          # Linux
+build\buta_ppo.exe        # Windows
 ```
 
 Resuming, stopping, training plans, and checkpoints are covered in [Training](docs/training.md), and every setting in [Configuration](docs/configuration.md).
@@ -120,6 +130,7 @@ Resuming, stopping, training plans, and checkpoints are covered in [Training](do
 | [Telemetry](docs/telemetry.md) | TensorBoard groups and tags, run names, and how to view them |
 | [Visualizer Mode](docs/visualizer.md) | Watching the bot in the RocketSim visualizer, viewer keys and render-only state setters, and playing it against Nexto |
 | [Deploying to RLBot](docs/deploying.md) | Packaging the bot for Linux or Windows and running it in RLBot v5 |
+| [Windows](docs/windows.md) | Setup problems and their fixes, stopping, performance, and moving runs between Linux and Windows |
 | [Extending the Framework](docs/extending.md) | Custom rewards, metrics (including metrics that read rewards), and state setters, the arena state reference, and the directory structure |
 
 ## Versioning

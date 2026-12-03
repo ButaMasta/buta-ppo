@@ -43,6 +43,11 @@ To view the logs with TensorBoard:
 python -m venv .venv
 source .venv/bin/activate
 ```
+On Windows, in a command prompt:
+```bat
+py -m venv .venv
+.venv\Scripts\activate
+```
 2. **Install TensorBoard:**
 ```bash
 pip install tensorboard

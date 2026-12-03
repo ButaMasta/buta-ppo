@@ -27,9 +27,9 @@ The C++ library links its own copy of the Rust bridge, as training does, so obs 
 
 ## Windows
 
-RLBot and Rocket League run on Windows, so the bot can be built for it, on Windows or from Linux. Training needs Linux, but the bot doesn't: copy a `model.pt` from a Linux checkpoint. `bot/` holds one OS's build at a time, since `bot/libs/` does, and `bot/bot.toml` has a run command for each.
+RLBot and Rocket League run on Windows, so the bot can be built for it, on Windows or from Linux, from a model trained on either OS. `bot/` holds one OS's build at a time, since `bot/libs/` does, and `bot/bot.toml` has a run command for each.
 
-**On Windows:** Install Visual Studio (or its Build Tools) with the C++ workload, Rust through rustup (its default Windows toolchain is the MSVC one), CMake, Python 3, and the Windows CPU LibTorch (`https://download.pytorch.org/libtorch/cpu/libtorch-win-shared-with-deps-<version>%2Bcpu.zip`, with `<version>` the LibTorch version you train with). Set `LIBTORCH` (or `LIBTORCH_WINDOWS`) to it, put the collision meshes in `assets/`, and run `python deploy.py <model>`.
+**On Windows:** Install Visual Studio (or its Build Tools) with the C++ workload, Rust through rustup (its default Windows toolchain is the MSVC one), CMake, Python 3, and the Windows CPU LibTorch (`https://download.pytorch.org/libtorch/cpu/libtorch-win-shared-with-deps-<version>%2Bcpu.zip`, with `<version>` the LibTorch version you train with). Set `LIBTORCH` (or `LIBTORCH_WINDOWS`) to it, put the collision meshes in `assets/`, and run `py deploy.py <model>`.
 
 **From Linux:** `deploy.py --os windows` cross-compiles the bot with [cargo-xwin](https://github.com/rust-cross/cargo-xwin), which builds with clang-cl and lld-link against Microsoft's C runtime and Windows SDK. It needs:
 ```bash

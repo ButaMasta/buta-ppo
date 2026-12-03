@@ -37,8 +37,8 @@ function(buta_ppo_check_training_setup)
     get_property(multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
     if(multi_config)
         message(FATAL_ERROR "The training build doesn't support the '${CMAKE_GENERATOR}' generator. Delete the build "
-                            "directory, then configure with Ninja: cmake -G Ninja -B build (on Windows, from a "
-                            "Developer PowerShell for Visual Studio, which has Ninja).")
+                            "directory, then configure with Ninja: cmake -G Ninja -B build (on Windows, from the x64 "
+                            "Native Tools Command Prompt for VS 2022, which has Ninja).")
     endif()
 
     buta_ppo_libtorch_version(version)

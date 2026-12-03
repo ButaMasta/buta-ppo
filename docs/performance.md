@@ -39,13 +39,14 @@ During the rollout, the main thread runs inference for one half of the envs whil
 - **Low (about 10%):** the main thread's own work is the limit, so faster physics won't help much. On CPUs with spare cores, giving the main thread a core of its own can:
 
 ```cpp
-// Logical CPU ids, as listed by `lscpu -e`. Empty (the default) leaves the threads unpinned.
+// Logical CPU ids, as listed by `lscpu -e` on Linux, or Task Manager's CPU graph set to logical processors on Windows.
+// Empty (the default) leaves the threads unpinned.
 config.main_thread_cpus = {0};                     // e.g. P-core 0 (CPUs 0 and 1 on hyperthreaded P-cores), CPU 1 left free.
 config.worker_cpus = {2, 3, 4, /* ... */ 19};      // The workers share every other CPU.
 config.num_threads = 0;                            // One worker per worker CPU.
 ```
 
-On a 6 P-core + 8 E-core CPU this was about 5% faster, since the E-cores join the workers without competing with the main thread. On a 4-core CPU, where physics was the limit, reserving a core for the main thread was 6–10% slower, so measure before and after, or let [benchmark mode](#benchmarking-your-hardware) compare them. Startup fails if a listed CPU doesn't exist or is excluded by `taskset`, and warns if both lists share a CPU.
+Whether it helps depends on the CPU. On a 6 P-core + 8 E-core CPU (i5-14600K) it was about 5% faster with an earlier version of the framework; with the current one, no pinned setup was more than about 1% faster than unpinned, on Linux or Windows. On a 4-core CPU, where physics was the limit, reserving a core for the main thread was 6–10% slower. So measure before and after, or let [benchmark mode](#benchmarking-your-hardware) compare them. Startup fails if a listed CPU doesn't exist or the process may not run on it (as limited by `taskset` on Linux or `start /affinity` on Windows), and warns if both lists share a CPU. On Windows, pinning needs a machine with at most 64 logical CPUs.
 
 Phys Wait swings as the bot's play changes: a bot that keeps touching the ball makes physics the limit, and one that doesn't makes the main thread the limit. A setup from benchmark mode accounts for both. Training prints a `[WARN]`, once per run, when the median Phys Wait of the last 20 updates shows the CPU setup leaving speed unused:
 

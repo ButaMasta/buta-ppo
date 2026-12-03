@@ -167,8 +167,8 @@ struct RunnerConfig {
 
     // Optional CPU pinning, by logical CPU id (Linux: `lscpu -e`; Windows: Task Manager's CPU graph set to logical
     // processors). Empty leaves those threads unpinned.
-    // Pinning helps only when the main thread limits the rollout, shown by a low `Performance/Rollout_Physics_Wait`
-    // (about 0.1), e.g. on a hybrid CPU: the main thread gets a P-core to itself and the workers get every other CPU.
+    // Pinning can help only when the main thread limits the rollout, shown by a low `Performance/Rollout_Physics_Wait`
+    // (about 0.1), by giving it a core of its own. On many CPUs it makes no difference, so compare with benchmark mode.
     // When physics is the limit (about 0.25 and up), taking CPUs away from the workers slows training down.
     std::vector<int> main_thread_cpus = {}; // The thread running inference and the step bookkeeping.
     std::vector<int> worker_cpus = {};      // The env worker threads, which share these CPUs.

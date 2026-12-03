@@ -14,7 +14,7 @@ or by building it from source, which takes a few minutes:
 cargo install --locked rocketsim_viewer --version 0.3.3
 ```
 
-It needs to be on your `PATH` (Cargo installs to `~/.cargo/bin`), or set the `ROCKETSIM_VIEWER` environment variable to its path. Without it, render mode stops at startup with an error saying so. The viewer has its own camera controls; its car controls aren't used, since the policy and any external bots drive every car.
+It needs to be on your `PATH` (Cargo installs to `~/.cargo/bin`, or `%USERPROFILE%\.cargo\bin` on Windows), or set the `ROCKETSIM_VIEWER` environment variable to its path. Without it, render mode stops at startup with an error saying so. The viewer has its own camera controls; its car controls aren't used, since the policy and any external bots drive every car.
 
 ## Viewer Keys
 
