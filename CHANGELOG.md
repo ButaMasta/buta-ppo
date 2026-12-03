@@ -1,18 +1,47 @@
 ### Current Unreleased Changes
-1. Replaced the `tensorboard_logger` dependency with a small built-in event file writer, so building no longer needs Protobuf, Abseil, or a download at configure time.
-    - The event files keep the same format, name and location. Existing logs keep working, and new runs append to them.
-    - A run killed mid-write (a crash, an out-of-memory kill, a power loss) could leave an unfinished record at the end of the log, and TensorBoard then never showed anything appended after it. The next run now removes that record and prints a `[WARN]`. If a record is damaged anywhere else, the bytes from there on are moved to `logs/<bot_name>.damaged-<time>` and the rest of the log stays readable.
-    - Logs reach the file after every TensorBoard log and evaluation instead of every 60 seconds, and a failed write now prints a `[WARN]` instead of being ignored.
-    - Non-breaking. Protobuf and Abseil can be uninstalled if nothing else needs them.
+
+### Releases
+#### 0.4.0
+1. Training now runs natively on Windows 11 with Visual Studio 2022 (MSVC): training, evaluation against Nexto, ladder calibration, visualizer mode, benchmark mode, CPU pinning, TensorBoard, deploying, and stopping with a checkpoint. See [Windows](docs/windows.md) and the [Build Instructions](README.md#build-instructions).
+    - Build from the x64 Native Tools Command Prompt for VS 2022, with the Release CUDA LibTorch for Windows set through `setx LIBTORCH` and a CUDA Toolkit of the same major version. The first build copies LibTorch's DLLs (about 3 GB) next to `buta_ppo.exe`. CMake stops with a message for a Debug or CPU-only LibTorch, a missing or mismatched CUDA Toolkit, and a multi-configuration generator such as Visual Studio's.
+    - On the same machine (i5-14600K, RTX 5070, stock clocks) the demo config trains at about 480k steps per second on Windows against 510k on Linux. The difference is the graphics driver's launch overhead in the rollout. The program turns off Windows' priority boost for its threads, which made training about 17% faster, and opts out of power throttling, so there's nothing to set up.
+    - Ctrl+C, Ctrl+Break and closing the console window finish the current update and save a checkpoint. Saving checkpoints, the PFSP pool and evaluation results retries for up to 5 seconds while another program, such as Explorer or an antivirus scan, has a file open.
+    - CPU pinning takes the logical processor ids Task Manager shows, on machines with at most 64 logical CPUs.
+    - Checkpoints, PFSP pools and evaluation results move between Linux and Windows. Clones keep LF line endings on every OS (`.gitattributes`), and the text files the framework reads accept either line ending. Runs repeat exactly only on the OS they ran on, since the C++ standard libraries of the two draw different numbers from the same seed. Evaluation uses the shipped Nexto ladder on both: a ladder calibrated on Windows differs from it no more than ladders calibrated on Linux with other seeds.
+    - Added a GitHub Actions workflow that compiles and links training and the bot library on Windows (`.github/workflows/training.yml`). Like the bot CI it's off by default: it runs when the Actions variable `TRAINING_CI` is `true`, or by hand.
+    - Non-breaking. A `main.cpp` from 0.3.x still builds and trains on Linux. To train on Windows, or to keep up with the demo config, take the new lines: the `std::signal` calls and their handler became `buta_ppo::platform::install_stop_handler(g_stop_training);` (`#include "platform/process.hpp"`), which also handles Ctrl+Break and closing the window, and the `std::locale("en_US.utf8")` block became `buta_ppo::util::use_thousands_separators(std::cout);` (`#include "util/console.hpp"`), which doesn't depend on an installed locale. The optimizer line now uses float literals, `OptimizerConfig::muon(3e-4f, 3e-4f, 0.01f)` (MSVC warns about the old ones; the values are the same). Custom code that included `util/thread_affinity.hpp` or `util/cpu_topology.hpp` now includes `platform/cpu.hpp`.
 2. The RLBot bot can now be built for Windows, natively or from Linux with `python deploy.py --os windows`. See [Windows](docs/deploying.md#windows).
     - On Windows, `deploy.py` builds with MSVC. From Linux it cross-compiles with cargo-xwin, using the Windows CPU LibTorch from `LIBTORCH_WINDOWS`; the first such build needs `--accept-msvc-license`, since it downloads Microsoft's C runtime and Windows SDK.
+    - The bot is built against a CPU LibTorch for its OS, named by the new `LIBTORCH_CPU`, or against `LIBTORCH` without it, so Linux deploys work as before. Training's CUDA LibTorch works too, but `bot/libs/` then also gets CUDA libraries the bot doesn't use (the CUDA runtime on Linux, about 16 MB; only CUPTI on Windows, 3 MB). `LIBTORCH_WINDOWS` is only for building a Windows bot on Linux, and `deploy.py` stops with an error if it's set on Windows. `deploy.py` prints which LibTorch it builds against, and warns if its version differs from `LIBTORCH`'s. See [Which LibTorch](docs/deploying.md#which-libtorch).
     - `bot/libs/` gets the LibTorch DLLs the bot needs and Microsoft's Visual C++ runtime DLLs (from Microsoft's latest installer, or `MSVC_RUNTIME_DIR`), so the bot runs on Windows 10 or newer without installing anything. `bot/bot.toml`'s `run_command` now starts `buta_ppo_bot.exe`.
     - The bot's C++ library now links its own copy of the Rust bridge, as training does, so obs code can call any bridge function and the bot still builds. It costs about 13 ms and 5 MiB at startup.
     - Added `buta_ppo_bot --self-test [model]` and `deploy.py --test`, which check the bot runs without RLBot or the game. Without a model, the self-test writes a small 1v1 test model with seeded random weights. See [Self-Test](docs/deploying.md#self-test).
     - Added a GitHub Actions workflow that builds the bot for Linux, for Windows on Windows and from Linux, and checks all three play the same. It's off by default: it runs only for repositories hosted on GitHub whose Actions variable `BOT_CI` is `true`, or by hand. See [Continuous Integration](docs/deploying.md#continuous-integration).
     - Non-breaking. Run `deploy.py` again to rebuild the bot; an older `bot/` keeps working as it is. Building the bot by hand with Cargo now needs `cargo build --release -p rust_bridge` first (`deploy.py` and `ninja -C build` do this).
+3. Replaced the `tensorboard_logger` dependency with a small built-in event file writer, so building no longer needs Protobuf, Abseil, or a download at configure time.
+    - The event files keep the same format, name and location. Existing logs keep working, and new runs append to them.
+    - A run killed mid-write (a crash, an out-of-memory kill, a power loss) could leave an unfinished record at the end of the log, and TensorBoard then never showed anything appended after it. The next run now removes that record and prints a `[WARN]`. If a record is damaged anywhere else, the bytes from there on are moved to `logs/<bot_name>.damaged-<time>` and the rest of the log stays readable.
+    - Logs reach the file after every TensorBoard log and evaluation instead of every 60 seconds, and a failed write now prints a `[WARN]` instead of being ignored.
+    - Non-breaking. Protobuf and Abseil can be uninstalled if nothing else needs them.
+4. Updated the tested LibTorch to 2.15.0 (the CUDA 13.4 build, `+cu134`).
+    - Runs trained with 2.14 resume unchanged, and the shipped Nexto ladder stays valid: its calibration gives identical numbers on both. Results against snapshot anchors can differ slightly, since new GPU kernels can flip near-tie action choices.
+    - Non-breaking. To update, download 2.15.0, point `LIBTORCH` at it and configure again (step 3 of the build instructions). For the bot, also update the CPU LibTorch in `LIBTORCH_CPU` or `LIBTORCH_WINDOWS` if you use one.
+5. CMake now always links the libraries of the LibTorch that `LIBTORCH` names.
+    - Before, configuring an existing `build` again after pointing `LIBTORCH` at another LibTorch kept the old one's `libtorch` and `libc10` libraries and linked them with the new headers. Another LibTorch's `lib` directory on the library search path (`LIB`, or `PATH` on Windows) could also take precedence.
+    - Non-breaking.
+6. Visualizer mode now plays at real speed, 120 ticks per second. Before, each tick waited a fixed 8.33 ms after its own work, so play ran about 3% slow on Linux and 7% slow on Windows. After a stall of more than 100 ms (a paused or dragged window) it carries on from there instead of catching up.
+    - Non-breaking. Only render mode changes.
+7. Stopping benchmark mode works better: on Linux, Ctrl+C at the "Run the benchmark?" prompt now cancels at once instead of after Enter, and a stop mid-run no longer leaves the results printed on the progress line or the main thread pinned.
+    - Non-breaking.
+8. Writing the evaluation results, the PFSP pool's state and a calibrated Nexto ladder now stops with an error if the file couldn't be written completely, for example on a full disk. Before, the incomplete file replaced the previous one.
+    - Non-breaking.
+9. Documentation updates.
+    - The README gives prerequisites and build steps for each OS, a "Tested with" table per OS, and where the collision meshes come from (dumped with RLArenaCollisionDumper).
+    - The README's speed figures are now measured at stock GPU clocks (about 510k steps per second on Linux, 480k on Windows). The earlier 580k came from an overclocked GPU.
+    - TensorBoard runs from the project root with `--logdir logs`, at `http://localhost:6006/`. `--host 0.0.0.0`, which serves it to the whole network, is now an option instead of part of the command. The Windows steps work in a command prompt and in PowerShell.
+    - CPU pinning: benchmark mode measured no pinned setup meaningfully faster than unpinned on the test machine, on either OS, so the docs and `RunnerConfig`'s comment no longer claim a gain on hybrid CPUs.
+    - Non-breaking. Docs only.
 
-### Releases
 #### 0.3.2
 1. The deployed bot now picks up players who join after it started, and holds neutral controls while it can't play. See [Deploying to RLBot](docs/deploying.md).
     - Before, the enricher rejected every packet holding a player it wasn't built with, so a player joining mid-match stopped the bot from choosing actions and it held its last controls. It now adds the players who joined and rebuilds the enricher.

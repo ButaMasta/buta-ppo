@@ -16,6 +16,7 @@ For reference, the demo configuration in `src/main.cpp` (1v1, 2v2, and 3v3, 500 
 * **PFSP:** Prioritized fictitious self-play pits a fraction of the environments against past versions of the learner, chosen by the learner's win rate against them.
 * **Observations & Actions:** Team-relative observations with X-axis mirroring, ball prediction, and shuffled car slots. A 90-action discrete lookup table with action masking based on the car's state.
 * **Rust FFI Bridge:** Physics runs in RocketSim through a lightweight C ABI exported from Rust.
+* **Linux and Windows:** Training, evaluation, visualizer mode, benchmark mode, and deploying run natively on both, with MSVC on Windows, and checkpoints move between them.
 * **Skill Tracking:** Periodic evaluation games against fixed past versions of the bot and against Nexto, the RLGym community bot, give a Bradley–Terry Elo rating per team size on a fixed scale (Nexto = 1500), so you can see whether the bot is actually getting better, and how far it is from Nexto.
 * **Telemetry & Checkpoints:** TensorBoard logging with custom per-tick metrics, which can read reward values and be limited to chosen match layouts or a share of the envs, named runs, automatic resume from the latest checkpoint, and a persistent PFSP opponent pool.
 * **Unattended Training:** Training plans run a curriculum of config stages in one process, a learning rate schedule decays the learning rates without restarts, and stop conditions end a run that goes wrong while nobody is watching.
@@ -135,7 +136,7 @@ Resuming, stopping, training plans, and checkpoints are covered in [Training](do
 
 ## Versioning
 
-buta-ppo follows [Semantic Versioning](https://semver.org) (`MAJOR.MINOR.PATCH`). The current version is **0.3.2**.
+buta-ppo follows [Semantic Versioning](https://semver.org) (`MAJOR.MINOR.PATCH`). The current version is **0.4.0**.
 
 While the version is 0.x the framework is still settling, so:
 * A **minor** release (0.1 → 0.2) may contain breaking changes.
