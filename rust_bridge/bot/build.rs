@@ -71,9 +71,12 @@ fn main() {
 /// this build's target directory. It has to be built first, in a separate cargo run, because Cargo builds it alongside
 /// this script rather than before it.
 fn rust_bridge_lib(target_windows: bool) -> std::path::PathBuf {
-    // OUT_DIR is <target dir>[/<triple>]/<profile>/build/<package>-<hash>/out.
+    // OUT_DIR is <target dir>[/<triple>]/<profile>/build/<package>-<hash>/out, or since Cargo 1.100
+    // <target dir>[/<triple>]/<profile>/build/<package>/<hash>/out, so the profile directory is the nearest `build`
+    // directory's parent.
     let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("Cargo sets OUT_DIR"));
-    let profile_dir = out_dir.ancestors().nth(3).expect("OUT_DIR is inside the target directory");
+    let profile_dir = out_dir.ancestors().find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(std::path::Path::parent).expect("OUT_DIR is inside the target directory");
     let lib = profile_dir.join(if target_windows { "rust_bridge.dll.lib" } else { "librust_bridge.so" });
     // The same --target as this build, if it had one (the profile directory is then inside a directory named for it).
     let target = std::env::var("TARGET").expect("Cargo sets TARGET");
