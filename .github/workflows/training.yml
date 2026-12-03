@@ -1,0 +1,93 @@
+# Builds the training program (and the bot library) on Windows with MSVC, the way the README's build steps do, to catch
+# code that builds on Linux but not on Windows. It only compiles and links: GitHub's runners have no NVIDIA GPU, so
+# nothing runs, and the CUDA Toolkit and LibTorch are cut down to what a build reads (see training_deps.py).
+#
+# Off by default: the job runs only in a repository whose Actions variable TRAINING_CI is "true", or when the workflow
+# is started by hand from the Actions tab. Elsewhere a push still shows a run, with the job skipped (no minutes used).
+name: Training build
+
+# src/ includes the bot library's code, which this build compiles too. rust_bridge/bot/ is only the bot binary.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "include/**"
+      - "rust_bridge/**"
+      - "!rust_bridge/bot/**"
+      - "CMakeLists.txt"
+      - "cmake/**"
+      - ".github/workflows/training.yml"
+      - ".github/workflows/training_deps.py"
+  pull_request:
+    paths:
+      - "src/**"
+      - "include/**"
+      - "rust_bridge/**"
+      - "!rust_bridge/bot/**"
+      - "CMakeLists.txt"
+      - "cmake/**"
+      - ".github/workflows/training.yml"
+      - ".github/workflows/training_deps.py"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LIBTORCH_VERSION: 2.15.0
+  # LibTorch's CUDA build, and the CUDA Toolkit release matching it (13.4.3 is the latest CUDA 13.4).
+  LIBTORCH_CUDA: cu134
+  CUDA_TOOLKIT_VERSION: 13.4.3
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    if: vars.TRAINING_CI == 'true' || github.event_name == 'workflow_dispatch'
+    # Visual Studio 2022, the version the README lists.
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache CUDA Toolkit
+        id: cuda-cache
+        uses: actions/cache@v6
+        with:
+          path: cuda
+          key: cuda-windows-${{ env.CUDA_TOOLKIT_VERSION }}-${{ hashFiles('.github/workflows/training_deps.py') }}
+      - name: Download CUDA Toolkit
+        if: steps.cuda-cache.outputs.cache-hit != 'true'
+        run: python .github/workflows/training_deps.py cuda $env:CUDA_TOOLKIT_VERSION cuda
+
+      - name: Cache LibTorch
+        id: libtorch-cache
+        uses: actions/cache@v6
+        with:
+          path: libtorch
+          key: libtorch-windows-${{ env.LIBTORCH_VERSION }}-${{ env.LIBTORCH_CUDA }}-no-dlls
+      - name: Download LibTorch
+        if: steps.libtorch-cache.outputs.cache-hit != 'true'
+        run: >-
+          python .github/workflows/training_deps.py libtorch
+          "https://download.pytorch.org/libtorch/$env:LIBTORCH_CUDA/libtorch-win-shared-with-deps-$env:LIBTORCH_VERSION%2B$env:LIBTORCH_CUDA.zip"
+          libtorch
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust_bridge
+
+      # PowerShell with Visual Studio's x64 developer environment, as docs/windows.md describes. Not Git Bash, whose
+      # link command would shadow the MSVC linker in the Rust build.
+      - name: Build
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $env:CUDA_PATH = "$PWD\cuda"
+          $env:PATH = "$env:CUDA_PATH\bin;$env:PATH"
+          $env:LIBTORCH = "$PWD\libtorch"
+          cmake -G Ninja -B build
+          ninja -C build

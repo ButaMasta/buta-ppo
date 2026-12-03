@@ -1,5 +1,5 @@
 # Builds the RLBot bot with deploy.py for Linux, for Windows natively, and for Windows from Linux (cross), then runs
-# each build's self-test on its OS and checks they all play the same. Training isn't built here (it needs CUDA).
+# each build's self-test on its OS and checks they all play the same. training.yml builds training.
 #
 # Off by default: the jobs run only in a repository whose Actions variable BOT_CI is "true", or when the workflow is
 # started by hand from the Actions tab. Elsewhere a push still shows a run, with every job skipped (no minutes used).
@@ -19,8 +19,10 @@ on:
       - "include/**"
       - "rust_bridge/**"
       - "CMakeLists.txt"
+      - "cmake/**"
       - "deploy.py"
-      - ".github/workflows/**"
+      - ".github/workflows/bot.yml"
+      - ".github/workflows/collision_meshes.py"
   pull_request:
     paths:
       - "src/**"
@@ -28,8 +30,10 @@ on:
       - "include/**"
       - "rust_bridge/**"
       - "CMakeLists.txt"
+      - "cmake/**"
       - "deploy.py"
-      - ".github/workflows/**"
+      - ".github/workflows/bot.yml"
+      - ".github/workflows/collision_meshes.py"
   workflow_dispatch:
 
 concurrency:
