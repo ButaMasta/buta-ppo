@@ -1,4 +1,8 @@
 ### Current Unreleased Changes
+1. The two GitHub Actions workflows are now one, `.github/workflows/ci.yml` ("CI"), which also compiles training on Linux, so every change to code or builds is checked to build on Linux and Windows. See [Continuous Integration](docs/ci.md).
+    - It runs when the Actions variable `BUILD_CI` is `true`, which replaces `BOT_CI` and `TRAINING_CI`, or when started by hand.
+    - It now also runs for changes to `src/main.cpp`, which the training builds compile, and to anything in `.github/workflows/`. Changes to the docs alone still don't run it.
+    - Non-breaking. A fork or copy that turned on `BOT_CI` or `TRAINING_CI` sets `BUILD_CI` instead.
 
 ### Releases
 #### 0.4.0

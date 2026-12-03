@@ -1,39 +1,40 @@
-# Builds the RLBot bot with deploy.py for Linux, for Windows natively, and for Windows from Linux (cross), then runs
-# each build's self-test on its OS and checks they all play the same. training.yml builds training.
+# Builds everything on every OS, for pushes to main and pull requests that change code or builds:
+# - The RLBot bot, with deploy.py, for Linux, for Windows natively and for Windows from Linux (cross); then each build's
+#   self-test on its OS, and a check that all three played the same.
+# - Training (and the bot library), on Windows with MSVC the way the README's build steps do, and on Linux with GCC.
+#   GitHub's runners have no NVIDIA GPU, so training never runs, and the CUDA Toolkit and LibTorch are cut down to what
+#   a build reads (see training_deps.py). Windows links against LibTorch's import libraries, so it compiles and links.
+#   Linux would link against LibTorch's shared libraries themselves (3 GB), so it only compiles; the bot's Linux build
+#   links against the real CPU LibTorch.
 #
-# Off by default: the jobs run only in a repository whose Actions variable BOT_CI is "true", or when the workflow is
+# Off by default: the jobs run only in a repository whose Actions variable BUILD_CI is "true", or when the workflow is
 # started by hand from the Actions tab. Elsewhere a push still shows a run, with every job skipped (no minutes used).
 #
 # The self-test needs RocketSim's collision meshes, which aren't in the repository. They come from the
 # COLLISION_MESHES secret: assets/collision_meshes as a .tar.xz, base64 encoded (see collision_meshes.py). Without it
 # (e.g. a pull request from a fork) the builds still run and the tests are skipped.
-name: Bot builds
+name: CI
 
-# Only changes that can affect the bot. src/main.cpp is training configuration.
 on:
   push:
     branches: [main]
     paths:
       - "src/**"
-      - "!src/main.cpp"
       - "include/**"
       - "rust_bridge/**"
       - "CMakeLists.txt"
       - "cmake/**"
       - "deploy.py"
-      - ".github/workflows/bot.yml"
-      - ".github/workflows/collision_meshes.py"
+      - ".github/workflows/**"
   pull_request:
     paths:
       - "src/**"
-      - "!src/main.cpp"
       - "include/**"
       - "rust_bridge/**"
       - "CMakeLists.txt"
       - "cmake/**"
       - "deploy.py"
-      - ".github/workflows/bot.yml"
-      - ".github/workflows/collision_meshes.py"
+      - ".github/workflows/**"
   workflow_dispatch:
 
 concurrency:
@@ -43,11 +44,15 @@ concurrency:
 env:
   # Keep in step with the LibTorch training uses: the bot reads models that version saved.
   LIBTORCH_VERSION: 2.15.0
+  # LibTorch's CUDA build, and the CUDA Toolkit release matching it (13.4.3 is the latest CUDA 13.4).
+  LIBTORCH_CUDA: cu134
+  CUDA_TOOLKIT_VERSION: 13.4.3
   CARGO_TERM_COLOR: always
 
 jobs:
-  linux:
-    if: vars.BOT_CI == 'true' || github.event_name == 'workflow_dispatch'
+  bot-linux:
+    name: "Bot: Linux"
+    if: vars.BUILD_CI == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -90,8 +95,9 @@ jobs:
           name: self-test-linux
           path: self-test.txt
 
-  windows-native:
-    if: vars.BOT_CI == 'true' || github.event_name == 'workflow_dispatch'
+  bot-windows-native:
+    name: "Bot: Windows"
+    if: vars.BUILD_CI == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     defaults:
       run:
@@ -137,8 +143,9 @@ jobs:
           name: self-test-windows-native
           path: self-test.txt
 
-  windows-cross:
-    if: vars.BOT_CI == 'true' || github.event_name == 'workflow_dispatch'
+  bot-windows-cross:
+    name: "Bot: Windows from Linux"
+    if: vars.BUILD_CI == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -177,8 +184,9 @@ jobs:
             bot/buta_ppo_bot.exe
             bot/libs/
 
-  windows-cross-test:
-    needs: windows-cross
+  bot-windows-cross-test:
+    name: "Bot: Windows from Linux, self-test"
+    needs: bot-windows-cross
     runs-on: windows-latest
     defaults:
       run:
@@ -211,8 +219,9 @@ jobs:
           name: self-test-windows-cross
           path: self-test.txt
 
-  compare:
-    needs: [linux, windows-native, windows-cross-test]
+  bot-compare:
+    name: "Bot: same play on every build"
+    needs: [bot-linux, bot-windows-native, bot-windows-cross-test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -232,3 +241,100 @@ jobs:
           diff -u linux.txt windows-native.txt
           diff -u linux.txt windows-cross.txt
           echo "All three builds played the same."
+
+  training-windows:
+    name: "Training: Windows"
+    if: vars.BUILD_CI == 'true' || github.event_name == 'workflow_dispatch'
+    # Visual Studio 2022, the version the README lists.
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache CUDA Toolkit
+        id: cuda-cache
+        uses: actions/cache@v6
+        with:
+          path: cuda
+          key: cuda-windows-${{ env.CUDA_TOOLKIT_VERSION }}-${{ hashFiles('.github/workflows/training_deps.py') }}
+      - name: Download CUDA Toolkit
+        if: steps.cuda-cache.outputs.cache-hit != 'true'
+        run: python .github/workflows/training_deps.py cuda $env:CUDA_TOOLKIT_VERSION cuda
+
+      - name: Cache LibTorch
+        id: libtorch-cache
+        uses: actions/cache@v6
+        with:
+          path: libtorch
+          key: libtorch-windows-${{ env.LIBTORCH_VERSION }}-${{ env.LIBTORCH_CUDA }}-no-dlls
+      - name: Download LibTorch
+        if: steps.libtorch-cache.outputs.cache-hit != 'true'
+        run: >-
+          python .github/workflows/training_deps.py libtorch
+          "https://download.pytorch.org/libtorch/$env:LIBTORCH_CUDA/libtorch-win-shared-with-deps-$env:LIBTORCH_VERSION%2B$env:LIBTORCH_CUDA.zip"
+          libtorch
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust_bridge
+
+      # PowerShell with Visual Studio's x64 developer environment, as docs/windows.md describes. Not Git Bash, whose
+      # link command would shadow the MSVC linker in the Rust build.
+      - name: Build
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $env:CUDA_PATH = "$PWD\cuda"
+          $env:PATH = "$env:CUDA_PATH\bin;$env:PATH"
+          $env:LIBTORCH = "$PWD\libtorch"
+          cmake -G Ninja -B build
+          ninja -C build
+
+  training-linux:
+    name: "Training: Linux (compile only)"
+    if: vars.BUILD_CI == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache CUDA Toolkit
+        id: cuda-cache
+        uses: actions/cache@v6
+        with:
+          path: cuda
+          key: cuda-linux-${{ env.CUDA_TOOLKIT_VERSION }}-${{ hashFiles('.github/workflows/training_deps.py') }}
+      - name: Download CUDA Toolkit
+        if: steps.cuda-cache.outputs.cache-hit != 'true'
+        run: python3 .github/workflows/training_deps.py cuda "$CUDA_TOOLKIT_VERSION" cuda
+
+      - name: Cache LibTorch
+        id: libtorch-cache
+        uses: actions/cache@v6
+        with:
+          path: libtorch
+          key: libtorch-linux-${{ env.LIBTORCH_VERSION }}-${{ env.LIBTORCH_CUDA }}-no-libs
+      - name: Download LibTorch
+        if: steps.libtorch-cache.outputs.cache-hit != 'true'
+        run: >-
+          python3 .github/workflows/training_deps.py libtorch
+          "https://download.pytorch.org/libtorch/${LIBTORCH_CUDA}/libtorch-shared-with-deps-${LIBTORCH_VERSION}%2B${LIBTORCH_CUDA}.zip"
+          libtorch
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust_bridge
+
+      # Every object file of training and the bot library, but no linking: LibTorch's libraries are empty here. The
+      # toolkit is named outright so CMake can't pick up another CUDA it finds on the machine.
+      - name: Compile
+        run: |
+          command -v ninja > /dev/null || { sudo apt-get update -q && sudo apt-get install -yq ninja-build; }
+          export CUDA_PATH="$PWD/cuda" PATH="$PWD/cuda/bin:$PATH" LIBTORCH="$PWD/libtorch"
+          cmake -G Ninja -B build -DCUDAToolkit_ROOT="$CUDA_PATH" -DCUDA_TOOLKIT_ROOT_DIR="$CUDA_PATH" \
+            -DCMAKE_CUDA_COMPILER="$CUDA_PATH/bin/nvcc"
+          objects=$(ninja -C build -t targets all | sed -nE 's#^(CMakeFiles/[^:]+\.o): .*#\1#p')
+          echo "Compiling $(echo "$objects" | wc -l) files with $(c++ --version | head -1)"
+          ninja -C build $objects

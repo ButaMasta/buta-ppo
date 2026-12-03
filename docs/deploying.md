@@ -63,11 +63,7 @@ cargo-xwin downloads Microsoft's C runtime and Windows SDK on the first build, u
 
 ## Continuous Integration
 
-`.github/workflows/bot.yml` builds the bot with `deploy.py` for Linux, for Windows on Windows, and for Windows from Linux, runs each build's self-test on its OS, and checks the three outputs match. It doesn't build training, which needs CUDA.
-
-**It's off by default.** GitHub Actions only runs for a copy of the repository hosted on GitHub (a fork, or your clone pushed to a repository of your own), and even there the jobs are skipped unless the repository's Actions variable `BOT_CI` is `true`. A skipped run still shows in the Actions tab, but uses no minutes. To turn it on, set the variable under Settings → Secrets and variables → Actions → Variables, or with `gh variable set BOT_CI --body true`. To run it once without turning it on, start "Bot builds" by hand from the Actions tab. When on, it runs for pushes to `main` and for pull requests that change the bot's code (`src/` except `src/main.cpp`, `include/`, `rust_bridge/`, `CMakeLists.txt`, `deploy.py`, or the workflow). One run takes about 20 minutes of a private repository's monthly Actions minutes, since GitHub counts Windows minutes double; public repositories don't pay for minutes. The Windows bot cross-built from Linux is kept as the `bot-windows-cross` artifact of each run, without `model.pt` and `collision_meshes/`.
-
-The self-tests need the collision meshes, which come from the `COLLISION_MESHES` repository secret (see `.github/workflows/collision_meshes.py` for how to make it). Without it, as in pull requests from forks, the builds still run and the tests are skipped.
+[CI](ci.md) builds the bot with `deploy.py` for Linux, for Windows on Windows, and for Windows from Linux, runs each build's self-test on its OS, and checks the three outputs match.
 
 **Locally,** without GitHub: `python deploy.py --test` builds the bot for your OS and runs its self-test, and on Linux `python deploy.py --os windows --test` does the same for a Windows build under Wine.
 

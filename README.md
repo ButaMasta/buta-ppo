@@ -132,6 +132,7 @@ Resuming, stopping, training plans, and checkpoints are covered in [Training](do
 | [Visualizer Mode](docs/visualizer.md) | Watching the bot in the RocketSim visualizer, viewer keys and render-only state setters, and playing it against Nexto |
 | [Deploying to RLBot](docs/deploying.md) | Packaging the bot for Linux or Windows and running it in RLBot v5 |
 | [Windows](docs/windows.md) | Setup problems and their fixes, stopping, performance, and moving runs between Linux and Windows |
+| [Continuous Integration](docs/ci.md) | The GitHub Actions builds of the bot and training on Linux and Windows, and turning them on |
 | [Extending the Framework](docs/extending.md) | Custom rewards, metrics (including metrics that read rewards), and state setters, the arena state reference, and the directory structure |
 
 ## Versioning
