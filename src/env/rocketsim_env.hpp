@@ -10,6 +10,7 @@
 #include "metric/metric_manager.hpp"
 #include "external/external_bot.hpp"
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -110,6 +111,9 @@ private:
     metric::MetricManager metric_manager_;
 
     bool render_;
+    // Render's tick schedule (`pace_render_tick`): when it started, and the ticks played on it since.
+    std::chrono::steady_clock::time_point render_schedule_start_{};
+    int64_t render_schedule_ticks_ = 0;
     bool heavy_workload_ = false; // Benchmark only, see `set_heavy_workload`.
 
     /**
@@ -241,6 +245,11 @@ private:
      * ended on this tick, recorded in `progress`. Returns true when it ended.
      */
     bool advance_tick(int tick, StepProgress& progress);
+
+    /**
+     * @brief Render only: waits until the tick just played is due in real time, 1/120 s after the one before it.
+     */
+    void pace_render_tick();
 
     /**
      * @brief Builds every agent's obs and action mask from the current state.

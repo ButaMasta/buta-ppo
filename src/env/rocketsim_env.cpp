@@ -223,7 +223,7 @@ bool RocketSimEnv::advance_tick(int tick, StepProgress& progress) {
     ffi::get_arena_state(arena_, arena_state_);
 
     if (render_) [[unlikely]] {
-        platform::precise_sleep(std::chrono::microseconds(8333));
+        pace_render_tick();
     }
 
     // Accumulate rewards and metrics. Rewards also update their previous state.
@@ -265,6 +265,28 @@ bool RocketSimEnv::advance_tick(int tick, StepProgress& progress) {
         return true;
     }
     return false;
+}
+
+void RocketSimEnv::pace_render_tick() {
+    using Clock = std::chrono::steady_clock;
+    constexpr int64_t TICKS_PER_SECOND = 120;
+    // Further behind than this, e.g. after a stall, the schedule starts over rather than rushing through the ticks it
+    // missed.
+    constexpr auto MAX_LAG = std::chrono::milliseconds(100);
+
+    // Each tick waits for its own due time on one schedule, rather than a tick's length after the tick before, so the
+    // ticks' work (physics, the viewer, the policy every step) and the sleeps' overshoot don't add to the period.
+    const Clock::time_point now = Clock::now();
+    render_schedule_ticks_++;
+    const Clock::time_point due =
+        render_schedule_start_ + std::chrono::nanoseconds(render_schedule_ticks_ * 1'000'000'000 / TICKS_PER_SECOND);
+    // Also how the first tick starts the schedule: until then its start is the clock's epoch.
+    if (now - due > MAX_LAG) {
+        render_schedule_start_ = now;
+        render_schedule_ticks_ = 0;
+        return;
+    }
+    platform::precise_sleep(std::chrono::duration_cast<std::chrono::microseconds>(due - now));
 }
 
 void RocketSimEnv::build_all_obs() {
