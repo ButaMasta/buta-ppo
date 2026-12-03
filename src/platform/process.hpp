@@ -2,6 +2,7 @@
 #pragma once
 
 #include <atomic>
+#include <string>
 
 namespace buta_ppo::platform {
 
@@ -18,6 +19,14 @@ void install_stop_handler(std::atomic<bool>& flag);
  * @brief Whether standard input is an interactive terminal, so the process may ask the user a question.
  */
 bool stdin_is_terminal();
+
+/**
+ * @brief Reads a line from standard input, like `std::getline(std::cin, line)`, except that a stop request (see
+ * `install_stop_handler`) also ends the wait.
+ *
+ * @return False if no line was read: end of input, or a stop request, after which the stop flag is set.
+ */
+bool read_terminal_line(std::string& line);
 
 /**
  * @brief Asks the OS not to slow the process down to save power while its window is in the background.

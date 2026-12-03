@@ -4,6 +4,9 @@
 #include <unistd.h>
 
 #include <csignal>
+#include <cstdio>
+#include <iostream>
+#include <iterator>
 
 namespace buta_ppo::platform {
 
@@ -28,6 +31,29 @@ void install_stop_handler(std::atomic<bool>& flag) {
 
 bool stdin_is_terminal() {
     return isatty(STDIN_FILENO);
+}
+
+bool read_terminal_line(std::string& line) {
+    // std::signal's handlers restart a read they interrupt, so Ctrl+C at a prompt would only take effect after Enter.
+    // For this one read the stop signals interrupt it instead. Not for the whole run: elsewhere, an interrupted read or
+    // write would fail instead of carrying on.
+    constexpr int SIGNALS[] = {SIGINT, SIGTERM};
+    struct sigaction previous[std::size(SIGNALS)];
+    for (size_t i = 0; i < std::size(SIGNALS); i++) {
+        sigaction(SIGNALS[i], nullptr, &previous[i]);
+        struct sigaction interrupting = previous[i];
+        interrupting.sa_flags &= ~SA_RESTART;
+        sigaction(SIGNALS[i], &interrupting, nullptr);
+    }
+    const bool read = static_cast<bool>(std::getline(std::cin, line));
+    for (size_t i = 0; i < std::size(SIGNALS); i++) {
+        sigaction(SIGNALS[i], &previous[i], nullptr);
+    }
+    if (!read) {
+        std::cin.clear();
+        std::clearerr(stdin);
+    }
+    return read;
 }
 
 void reduce_power_throttling() {}

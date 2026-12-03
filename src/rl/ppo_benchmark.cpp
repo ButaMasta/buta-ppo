@@ -291,7 +291,7 @@ void PPORunner::run_benchmark(const std::atomic<bool>& stop_flag) {
     if (platform::stdin_is_terminal()) {
         std::cout << "Run the benchmark? [y/N] " << std::flush;
         std::string answer;
-        std::getline(std::cin, answer);
+        platform::read_terminal_line(answer);
         if (stop_flag || (answer != "y" && answer != "Y" && answer != "yes")) {
             // Ctrl+C at the prompt ends the line without a newline.
             std::cout << (stop_flag ? "\n" : "") << "Benchmark cancelled.\n";

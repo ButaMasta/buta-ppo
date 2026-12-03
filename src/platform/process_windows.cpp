@@ -1,6 +1,8 @@
 // buta-ppo/src/platform/process_windows.cpp
 #include "platform/process.hpp"
 
+#include <iostream>
+
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -48,6 +50,13 @@ bool stdin_is_terminal() {
     // mode only works on an actual console.
     DWORD mode;
     return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) != 0;
+}
+
+bool read_terminal_line(std::string& line) {
+    // Ctrl+C and Ctrl+Break already end a console read on Windows.
+    const bool read = static_cast<bool>(std::getline(std::cin, line));
+    if (!read) std::cin.clear();
+    return read;
 }
 
 void reduce_power_throttling() {
