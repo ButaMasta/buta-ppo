@@ -3,17 +3,11 @@ fn main() {
     // Build scripts run on the host, so cfg!(windows) is the host and CARGO_CFG_TARGET_OS the target.
     let target_windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
 
-    // LibTorch location, from the same environment variable the CMake build uses. A Windows bot built on another OS
-    // needs the Windows LibTorch, from LIBTORCH_WINDOWS (which a Windows host may set instead of LIBTORCH too).
+    // The LibTorch to build against (see `libtorch_dir`).
     println!("cargo:rerun-if-env-changed=LIBTORCH");
+    println!("cargo:rerun-if-env-changed=LIBTORCH_CPU");
     println!("cargo:rerun-if-env-changed=LIBTORCH_WINDOWS");
-    let torch_dir = libtorch_dir(target_windows).unwrap_or_else(|| {
-        if target_windows && !cfg!(windows) {
-            panic!("Set the LIBTORCH_WINDOWS environment variable to the Windows CPU LibTorch directory (the one \
-                    containing lib/ and share/).");
-        }
-        panic!("Set the LIBTORCH environment variable to your LibTorch directory (the one containing lib/ and share/).");
-    });
+    let torch_dir = libtorch_dir(target_windows);
 
     let bridge_lib = rust_bridge_lib(target_windows);
 
@@ -100,16 +94,26 @@ fn rust_bridge_lib(target_windows: bool) -> std::path::PathBuf {
     lib
 }
 
-/// The LibTorch directory for the target: LIBTORCH_WINDOWS for a Windows target, falling back to LIBTORCH when the
-/// target is the host OS.
-fn libtorch_dir(target_windows: bool) -> Option<String> {
+/// The LibTorch to build against. The bot runs on the CPU, so it's a CPU LibTorch for the target OS: for this OS,
+/// LIBTORCH_CPU, falling back to LIBTORCH (training's CUDA LibTorch works too, with the CUDA runtime it doesn't use);
+/// for a Windows bot built on Linux, LIBTORCH_WINDOWS, which is only for that. deploy.py picks it the same way.
+fn libtorch_dir(target_windows: bool) -> String {
     let var = |name| std::env::var(name).ok().filter(|v: &String| !v.is_empty());
-    let same_os = target_windows == cfg!(windows);
-    if target_windows {
-        var("LIBTORCH_WINDOWS").or_else(|| if same_os { var("LIBTORCH") } else { None })
-    } else if same_os {
-        var("LIBTORCH")
+    if target_windows == cfg!(windows) {
+        if cfg!(windows) && var("LIBTORCH_WINDOWS").is_some() {
+            panic!("LIBTORCH_WINDOWS is only for building a Windows bot on Linux. On Windows, set LIBTORCH_CPU to the \
+                    Windows CPU LibTorch directory instead, and unset LIBTORCH_WINDOWS.");
+        }
+        var("LIBTORCH_CPU").or_else(|| var("LIBTORCH")).unwrap_or_else(|| {
+            panic!("Set the LIBTORCH_CPU environment variable to this OS's CPU LibTorch directory (the one containing \
+                    lib/ and share/), or LIBTORCH to training's.")
+        })
+    } else if target_windows {
+        var("LIBTORCH_WINDOWS").unwrap_or_else(|| {
+            panic!("Set the LIBTORCH_WINDOWS environment variable to the Windows CPU LibTorch directory (the one \
+                    containing lib/ and share/).")
+        })
     } else {
-        None
+        panic!("A Linux bot can only be built on Linux.")
     }
 }

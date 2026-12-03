@@ -74,7 +74,7 @@ jobs:
           python3 .github/workflows/collision_meshes.py meshes.b64
 
       - name: Deploy
-        run: LIBTORCH="$PWD/libtorch-linux" python3 deploy.py
+        run: LIBTORCH_CPU="$PWD/libtorch-linux" python3 deploy.py
 
       - name: Self-test
         if: steps.meshes.outputs.available == 'true'
@@ -121,7 +121,7 @@ jobs:
           python .github/workflows/collision_meshes.py meshes.b64
 
       - name: Deploy
-        run: LIBTORCH="$(cygpath -w "$PWD/libtorch-windows")" python deploy.py
+        run: LIBTORCH_CPU="$(cygpath -w "$PWD/libtorch-windows")" python deploy.py
 
       - name: Self-test
         if: steps.meshes.outputs.available == 'true'

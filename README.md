@@ -67,7 +67,7 @@ cd buta-ppo
 ```
 To use a specific release instead, clone its tag, e.g. `git clone -b v0.3.0 https://github.com/ButaMasta/buta-ppo.git`.
 
-1. **Set the LibTorch Path:** Set the `LIBTORCH` environment variable to your LibTorch directory, the one containing `lib/` and `share/`, so it persists.
+1. **Set the LibTorch Path:** Set the `LIBTORCH` environment variable to your CUDA LibTorch directory, the one containing `lib/` and `share/`, so it persists.
 
 Linux, in your shell's config:
 ```bash
@@ -78,7 +78,7 @@ Windows, once, then open a new terminal, since `setx` only applies to terminals 
 ```bat
 setx LIBTORCH C:\path\to\libtorch
 ```
-CMake reads it when it configures and remembers the path, so later builds work without it. `deploy.py` needs it set whenever you run it. To switch to a different LibTorch, set `LIBTORCH` to the new path and run the configure command in step 3 again.
+CMake reads it when it configures and remembers the path, so later builds work without it. The RLBot bot is built against a CPU LibTorch from `LIBTORCH_CPU` instead, or against this one without it (see [Which LibTorch](docs/deploying.md#which-libtorch)). To switch to a different LibTorch, set `LIBTORCH` to the new path and run the configure command in step 3 again.
 
 2. **Add the Collision Meshes:** Place your `collision_meshes/` directory inside `assets/` (create `assets/` first). The `logs/` and `checkpoints/` directories are created on the first run.
 

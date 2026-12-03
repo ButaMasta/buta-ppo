@@ -8,7 +8,7 @@ python deploy.py                                          # The latest checkpoin
 python deploy.py checkpoints/<bot_name>_<steps>           # A specific checkpoint
 python deploy.py checkpoints/<bot_name>_pool/<steps>.pt   # A PFSP pool snapshot
 ```
-This builds the bot for the OS you run it on and copies the bot binary, the C++ inference library, the Rust bridge library, the LibTorch libraries those need (into `bot/libs/`), the model (as `bot/model.pt`), and `assets/collision_meshes/` into `bot/`. When `checkpoints/` holds more than one bot, pick one with `--bot <bot_name>`. It needs the `LIBTORCH` environment variable set (see [Build Instructions](../README.md#build-instructions)). `--test` runs the bot's [self-test](#self-test) afterwards. To build a Windows bot, see [Windows](#windows). To switch models later without rebuilding, copy another `model.pt` or pool snapshot over `bot/model.pt`.
+This builds the bot for the OS you run it on and copies the bot binary, the C++ inference library, the Rust bridge library, the LibTorch libraries those need (into `bot/libs/`), the model (as `bot/model.pt`), and `assets/collision_meshes/` into `bot/`. When `checkpoints/` holds more than one bot, pick one with `--bot <bot_name>`. It builds against a CPU LibTorch, set as in [Which LibTorch](#which-libtorch). `--test` runs the bot's [self-test](#self-test) afterwards. To build a Windows bot, see [Windows](#windows). To switch models later without rebuilding, copy another `model.pt` or pool snapshot over `bot/model.pt`.
 
 2. **Set Up the Bot Config:** The values marked `TEMPLATE` in `bot/bot.toml` and `bot/loadout.toml` belong to the original bot, so change them for yours. In particular `agent_id`, `name`, and `logo_file`, since the logo isn't included in the repository.
 3. **Run:** Add the bot to a match through RLBot v5, using `bot/bot.toml`.
@@ -25,11 +25,25 @@ The C++ library links its own copy of the Rust bridge, as training does, so obs 
 
 **Models Saved Before Configs Were Stored:** The bot and `deploy.py` refuse them. To re-save one, make its checkpoint the latest in `checkpoints/` and run training once with the update count in `runner.run(...)` set to `0`. That loads the checkpoint and saves it again in place, with the same weights and optimizer state plus the config. For a checkpoint that isn't the latest, move the newer ones out of `checkpoints/` first and set `pfsp_cfg.envs = 0` for that run, since resuming deletes pool snapshots newer than the resumed checkpoint.
 
+## Which LibTorch
+
+The bot runs on the CPU, so it's built against a CPU LibTorch for the OS it runs on, of the version you train with, since the bot's LibTorch reads the model training saved. Each LibTorch has its own environment variable:
+
+| Variable | Holds | Used for |
+|---|---|---|
+| `LIBTORCH` | This OS's CUDA LibTorch | Training (see [Build Instructions](../README.md#build-instructions)) |
+| `LIBTORCH_CPU` | This OS's CPU LibTorch | Building a bot for this OS |
+| `LIBTORCH_WINDOWS` | The Windows CPU LibTorch, on Linux | Building a Windows bot on Linux |
+
+The CPU LibTorch downloads are `https://download.pytorch.org/libtorch/cpu/libtorch-shared-with-deps-<version>%2Bcpu.zip` for Linux and `https://download.pytorch.org/libtorch/cpu/libtorch-win-shared-with-deps-<version>%2Bcpu.zip` for Windows, with `<version>` the LibTorch version you train with.
+
+Without `LIBTORCH_CPU`, a bot for this OS is built against `LIBTORCH`. Training's CUDA LibTorch works too and plays the same, but `bot/libs/` then also gets the CUDA runtime, which the bot doesn't use (on Linux, 441 MB in all against 425 MB with the CPU LibTorch). `LIBTORCH_WINDOWS` is only for building on Linux: on Windows, `deploy.py` stops with an error if it's set. `deploy.py` prints which LibTorch it builds against, and warns if its version differs from `LIBTORCH`'s.
+
 ## Windows
 
 RLBot and Rocket League run on Windows, so the bot can be built for it, on Windows or from Linux, from a model trained on either OS. `bot/` holds one OS's build at a time, since `bot/libs/` does, and `bot/bot.toml` has a run command for each.
 
-**On Windows:** Install Visual Studio (or its Build Tools) with the C++ workload, Rust through rustup (its default Windows toolchain is the MSVC one), CMake, Python 3, and the Windows CPU LibTorch (`https://download.pytorch.org/libtorch/cpu/libtorch-win-shared-with-deps-<version>%2Bcpu.zip`, with `<version>` the LibTorch version you train with). Set `LIBTORCH` (or `LIBTORCH_WINDOWS`) to it, put the collision meshes in `assets/`, and run `py deploy.py <model>`.
+**On Windows:** Install Visual Studio (or its Build Tools) with the C++ workload, Rust through rustup (its default Windows toolchain is the MSVC one), CMake, Python 3, and the Windows CPU LibTorch (`https://download.pytorch.org/libtorch/cpu/libtorch-win-shared-with-deps-<version>%2Bcpu.zip`, with `<version>` the LibTorch version you train with). Set `LIBTORCH_CPU` to it (see [Which LibTorch](#which-libtorch)), put the collision meshes in `assets/`, and run `py deploy.py <model>`.
 
 **From Linux:** `deploy.py --os windows` cross-compiles the bot with [cargo-xwin](https://github.com/rust-cross/cargo-xwin), which builds with clang-cl and lld-link against Microsoft's C runtime and Windows SDK. It needs:
 ```bash

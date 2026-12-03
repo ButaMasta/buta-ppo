@@ -65,25 +65,43 @@ def libtorch_version(libtorch):
     except OSError:
         return None
 
+def cpu_libtorch_url(target_os, version):
+    """Where to download the CPU LibTorch of a version for an OS."""
+    name = "libtorch-win-shared-with-deps" if target_os == "windows" else "libtorch-shared-with-deps"
+    return f"https://download.pytorch.org/libtorch/cpu/{name}-{version}%2Bcpu.zip"
+
 def target_libtorch(target_os):
-    """The LibTorch directory for the target: LIBTORCH_WINDOWS for Windows, falling back to LIBTORCH when the target is
-    the host OS (bot/build.rs picks it the same way)."""
-    same_os = target_os == host_os()
-    names = (["LIBTORCH_WINDOWS"] if target_os == "windows" else []) + (["LIBTORCH"] if same_os else [])
+    """The LibTorch to build the bot against, and the variable it came from. The bot runs on the CPU, so it's built
+    against a CPU LibTorch for its OS: for this OS, LIBTORCH_CPU, falling back to LIBTORCH (training's CUDA LibTorch
+    works too, but puts the CUDA runtime in bot/libs/); for a Windows bot built on Linux, LIBTORCH_WINDOWS. bot/build.rs
+    picks it the same way."""
+    version = libtorch_version(os.environ.get("LIBTORCH", "")) or "<version>"
+    if target_os == host_os():
+        if target_os == "windows" and os.environ.get("LIBTORCH_WINDOWS"):
+            sys.exit("LIBTORCH_WINDOWS is only for building a Windows bot on Linux. On Windows, set LIBTORCH_CPU to "
+                     "the Windows CPU LibTorch directory instead, and unset LIBTORCH_WINDOWS.")
+        names = ["LIBTORCH_CPU", "LIBTORCH"]
+        missing = ("Set the LIBTORCH_CPU environment variable to this OS's CPU LibTorch directory (the one containing "
+                   "lib/ and share/), or LIBTORCH to training's. Use the LibTorch version you train with, e.g. "
+                   + cpu_libtorch_url(target_os, version))
+    else:
+        names = ["LIBTORCH_WINDOWS"]
+        missing = ("Set the LIBTORCH_WINDOWS environment variable to the Windows CPU LibTorch directory (the one "
+                   "containing lib/ and share/). Use the LibTorch version you train with, e.g. "
+                   + cpu_libtorch_url(target_os, version))
     for name in names:
         value = os.environ.get(name)
         if value:
             if not (Path(value) / "lib").is_dir():
                 sys.exit(f"{name} is {value}, which has no lib/ directory. Set it to the LibTorch directory (the one "
                          "containing lib/ and share/).")
-            return Path(value)
+            return name, Path(value)
+    sys.exit(missing)
 
-    if target_os == "windows" and not same_os:
-        version = libtorch_version(os.environ.get("LIBTORCH", "")) or "<version>"
-        sys.exit("Set the LIBTORCH_WINDOWS environment variable to the Windows CPU LibTorch directory (the one "
-                 "containing lib/ and share/). Use the LibTorch version you train with, e.g. "
-                 f"https://download.pytorch.org/libtorch/cpu/libtorch-win-shared-with-deps-{version}%2Bcpu.zip")
-    sys.exit("Set the LIBTORCH environment variable to your LibTorch directory (the one containing lib/ and share/).")
+def is_cuda_libtorch(libtorch):
+    """Whether a LibTorch is a CUDA build."""
+    lib = Path(libtorch) / "lib"
+    return any((lib / name).exists() for name in ("libtorch_cuda.so", "torch_cuda.dll"))
 
 def xwin_cache_dir():
     """Where cargo-xwin keeps the Microsoft CRT and Windows SDK it downloads."""
@@ -296,7 +314,8 @@ def deploy():
     parser.add_argument("--bot", help="Bot name to take the latest checkpoint of, when checkpoints/ has several.")
     parser.add_argument("--os", choices=["linux", "windows"], default=host_os(), dest="target_os",
                         help="The OS to build the bot for (default: this one). A Windows bot can be built on Linux; "
-                             "it uses the Windows CPU LibTorch from LIBTORCH_WINDOWS.")
+                             "it uses the Windows CPU LibTorch from LIBTORCH_WINDOWS. A bot for this OS uses "
+                             "LIBTORCH_CPU, or LIBTORCH without it.")
     parser.add_argument("--accept-msvc-license", action="store_true",
                         help="Accept the license terms of the Microsoft files a Windows build on Linux downloads.")
     parser.add_argument("--test", action="store_true",
@@ -313,14 +332,19 @@ def deploy():
         sys.exit(f"{model} was saved before models stored their config, so the bot can't load it. Re-save it first by "
                  "running training with its checkpoint as the latest and 0 updates (see docs/deploying.md).")
 
-    libtorch = target_libtorch(target_os)
+    libtorch_var, libtorch = target_libtorch(target_os)
     torch_lib_dir = libtorch / "lib"
+    print(f"Building against the LibTorch in {libtorch_var}: {libtorch}")
+    if is_cuda_libtorch(libtorch):
+        print("  It's a CUDA build, which works, but bot/libs/ also gets the CUDA runtime, which the bot doesn't use. "
+              "LIBTORCH_CPU names a CPU LibTorch instead.")
     if cross:
         check_cross_tools(args.accept_msvc_license)
+    if libtorch_var != "LIBTORCH":
         # A model file is read by the bot's LibTorch, so match the version it was saved with.
         trained, deployed = libtorch_version(os.environ.get("LIBTORCH", "")), libtorch_version(libtorch)
         if trained and deployed and trained != deployed:
-            print(f"Warning: training uses LibTorch {trained}, but LIBTORCH_WINDOWS is LibTorch {deployed}.")
+            print(f"Warning: training uses LibTorch {trained} (LIBTORCH), but {libtorch_var} is LibTorch {deployed}.")
 
     # Windows bots always name their target, so a Windows host's default Rust toolchain doesn't matter. The C++ library
     # links the Rust bridge library, which Cargo builds alongside the bot's build script rather than before it, so it's
@@ -328,7 +352,8 @@ def deploy():
     cargo = ["cargo", "xwin", "build"] if cross else ["cargo", "build"]
     target_args = ["--target", WINDOWS_TARGET] if windows else []
     target_dir = Path("rust_bridge/target") / (WINDOWS_TARGET if windows else "") / "release"
-    env = {**os.environ, "LIBTORCH_WINDOWS": str(libtorch)} if windows else os.environ
+    # bot/build.rs picks the same LibTorch by the same rule; it gets it under the name it reads first.
+    env = {**os.environ, "LIBTORCH_WINDOWS" if cross else "LIBTORCH_CPU": str(libtorch)}
     for package in ("rust_bridge", "buta_ppo_bot"):
         print(f"Building {package} via Cargo for {target_os}...")
         if subprocess.run(cargo + ["--release", "-p", package] + target_args, cwd="rust_bridge", env=env).returncode:
