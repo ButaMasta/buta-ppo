@@ -23,8 +23,8 @@ std::atomic<bool> g_stop_training{false};
 int main() {
     // Numbers in the console output get thousands separators: 1,234,567.
     buta_ppo::util::use_thousands_separators(std::cout);
-    // Ctrl+C, or the stop request from a process manager (systemd, docker stop, Slurm), finishes the current update
-    // and saves a checkpoint.
+    // Ctrl+C, the stop request from a process manager (systemd, docker stop, Slurm), or on Windows Ctrl+Break or
+    // closing the console window, finishes the current update and saves a checkpoint.
     buta_ppo::platform::install_stop_handler(g_stop_training);
 
     if (!ffi::init("assets/collision_meshes", true)) {
@@ -84,8 +84,9 @@ int main() {
     config.num_threads = 0;    // 0 = one per CPU in worker_cpus, or every CPU but one when unpinned.
     config.ticks_per_step = 8;
 
-    // Optional CPU pinning by logical CPU id (see `lscpu -e`). Empty leaves the threads unpinned. Whether pinning helps
-    // depends on the CPU, so let benchmark mode compare it with unpinned setups and copy its lines here.
+    // Optional CPU pinning by logical CPU id (Linux: `lscpu -e`; Windows: Task Manager's CPU graph set to logical
+    // processors). Empty leaves the threads unpinned. Whether pinning helps depends on the CPU, so let benchmark mode
+    // compare it with unpinned setups and copy its lines here.
     // config.main_thread_cpus = {0};
     // config.worker_cpus = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19};
 

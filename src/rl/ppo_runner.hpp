@@ -165,7 +165,8 @@ struct RunnerConfig {
     // except one left for the main thread.
     size_t num_threads = 0;
 
-    // Optional CPU pinning, by logical CPU id (see `lscpu -e`). Empty leaves those threads unpinned.
+    // Optional CPU pinning, by logical CPU id (Linux: `lscpu -e`; Windows: Task Manager's CPU graph set to logical
+    // processors). Empty leaves those threads unpinned.
     // Pinning helps only when the main thread limits the rollout, shown by a low `Performance/Rollout_Physics_Wait`
     // (about 0.1), e.g. on a hybrid CPU: the main thread gets a P-core to itself and the workers get every other CPU.
     // When physics is the limit (about 0.25 and up), taking CPUs away from the workers slows training down.
