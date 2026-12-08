@@ -48,7 +48,8 @@ std::string hex(uint64_t v) {
 } // namespace
 
 const std::vector<float>& NextoLadder::betas() {
-    static const std::vector<float> rungs = {1.0f, 0.75f, 0.5f, 0.375f, 0.25f, 0.2f, 0.15f, 0.125f, 0.1f, 0.075f, 0.05f, 0.025f, 0.0f};
+    static const std::vector<float> rungs = {1.0f, 0.75f, 0.5f, 0.375f, 0.25f, 0.2f, 0.15f,
+                                             0.125f, 0.1f, 0.075f, 0.05f, 0.025f, 0.0f};
     return rungs;
 }
 
@@ -66,6 +67,7 @@ std::string NextoLadder::fingerprint(const NextoLadderSettings& settings) {
         throw std::invalid_argument("Nexto model not found at '" + settings.model_path + "'.");
     }
     std::ostringstream out;
+    // `std::to_string`'s six decimals, as in the shipped ladder's header. `<<` would write 2.5.
     out << "model_fnv1a " << hex(fnv1a(model)) << "\n"
         << "setter " << SETTER_VERSION << "\n"
         << "pos_jitter " << std::to_string(settings.pos_jitter) << "\n"
@@ -109,9 +111,8 @@ std::string NextoLadder::calibrate(const NextoLadderSettings& settings, const Ca
     const size_t pairings_at_once = std::max<size_t>(1, calibration.max_games_at_once / games_per_pairing);
     const int cap_ticks = static_cast<int>(std::lround(settings.game_cap_seconds * util::game::TICKS_PER_SECOND));
 
-    // One set of envs for `pairings_at_once` pairings, reused for every round of pairings with their bots swapped in,
-    // which bounds memory (about 2 MiB per env) whatever the calibration's size.
-    // Laid out like the gauntlet's: pairing, team size, bank state, side.
+    // One set of envs for `slots` pairings, reused for every round with that round's bots swapped in, so memory doesn't
+    // grow with the calibration. Laid out like the gauntlet's, by pairing, then team size, bank state and side.
     std::vector<env::EvalGame> games;
     const size_t slots = std::min(pairings_at_once, pairings.size());
     for (size_t p = 0; p < slots; p++) {
@@ -147,7 +148,7 @@ std::string NextoLadder::calibrate(const NextoLadderSettings& settings, const Ca
         }
         const size_t num_games = (last - first) * games_per_pairing;
         env.reset(0, num_games);
-        // Nexto plays every car: no rows, no actions.
+        // Nexto plays every car, so there are no rows or actions.
         const int no_actions = 0;
         while (!env.all_done()) env.step(&no_actions);
 
@@ -161,7 +162,7 @@ std::string NextoLadder::calibrate(const NextoLadderSettings& settings, const Ca
                 default: t.draws++; break;
             }
         }
-        std::cout << "Nexto Ladder Calibration: played " << last << " of " << pairings.size() << " pairings ("
+        std::cout << "Nexto ladder calibration: played " << last << " of " << pairings.size() << " pairings ("
                   << std::fixed << std::setprecision(0)
                   << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() << " s)\n"
                   << std::defaultfloat;
@@ -175,7 +176,7 @@ std::string NextoLadder::calibrate(const NextoLadderSettings& settings, const Ca
         std::vector<double> std_error(num_rungs, 0.0);
         for (size_t rung = 1; rung < num_rungs; rung++) {
             std::vector<AnchorResult> results;
-            std::vector<double> anchor_se, information;
+            std::vector<double> anchor_se;
             for (size_t p = 0; p < pairings.size(); p++) {
                 if (pairings[p].rung != rung) continue;
                 const Tally& t = tally[p][size - 1];
@@ -186,7 +187,8 @@ std::string NextoLadder::calibrate(const NextoLadderSettings& settings, const Ca
             rating[rung] = fit.rating;
             // The fit treats the rungs above as exact. Their own errors carry down, weighted by how much each pairing
             // told, and taken as fully correlated (they come from the same chain), which overstates rather than hides.
-            double weight_sum = 0.0, carried = 0.0;
+            double weight_sum = 0.0;
+            double carried = 0.0;
             for (size_t k = 0; k < results.size(); k++) {
                 const AnchorResult& r = results[k];
                 const double games = r.wins + r.losses + r.draws + calibration.virtual_draws;
@@ -216,7 +218,8 @@ std::string NextoLadder::calibrate(const NextoLadderSettings& settings, const Ca
 bool NextoLadder::parse(const std::string& text, const NextoLadderSettings& settings) {
     // Comment lines first, then the settings, then the rows.
     std::istringstream in(text);
-    std::string line, header;
+    std::string line;
+    std::string header;
     while (std::getline(in, line) && line != "---") {
         if (line.empty() || line[0] == '#') continue;
         header += line + "\n";
@@ -226,10 +229,10 @@ bool NextoLadder::parse(const std::string& text, const NextoLadderSettings& sett
     const size_t num_rungs = betas().size();
     std::vector<std::vector<double>> ratings(num_rungs, std::vector<double>(MAX_TEAM_SIZE, NAN));
     std::vector<std::vector<double>> std_errors = ratings;
-    std::string rows;
     float beta = 0.0f;
     size_t size = 0;
-    double rating = 0.0, std_error = 0.0;
+    double rating = 0.0;
+    double std_error = 0.0;
     while (in >> beta >> size >> rating >> std_error) {
         const auto it = std::find(betas().begin(), betas().end(), beta);
         if (it == betas().end() || size < 1 || size > MAX_TEAM_SIZE) return false;
@@ -251,19 +254,19 @@ bool NextoLadder::parse(const std::string& text, const NextoLadderSettings& sett
 void NextoLadder::open(const NextoLadderSettings& settings, const fs::path& shipped, const fs::path& calibrated,
                        const Calibration& calibration, const std::shared_ptr<external::NextoBot>& nexto) {
     for (const fs::path& path : {shipped, calibrated}) {
-        // As text: the header must match line for line, and the hash must not depend on how the file's lines end.
+        // Read as text, since the header must match line for line and the hash mustn't depend on the line endings.
         if (fs::exists(path) && parse(util::read_text_file(path), settings)) {
             source_ = path;
             return;
         }
     }
 
-    std::cout << "Nexto Ladder: no calibration matches these evaluation settings (Nexto model, kickoff jitter, game cap), "
-              << "so it's calibrated now, once: about a minute. It's saved as " << calibrated.string()
+    std::cout << "Nexto ladder: no calibration matches these evaluation settings (Nexto model, kickoff jitter, game "
+              << "cap), so it's calibrated now, once: about a minute and a half. It's saved as " << calibrated.string()
               << " and reused while the settings stay the same.\n";
     const std::string text = calibrate(settings, calibration, nexto);
     if (!parse(text, settings)) {
-        throw std::logic_error("Nexto Ladder: a fresh calibration didn't parse.");
+        throw std::logic_error("Nexto ladder: a fresh calibration didn't parse.");
     }
     if (!calibrated.parent_path().empty()) fs::create_directories(calibrated.parent_path());
     util::write_text_file(calibrated, text);

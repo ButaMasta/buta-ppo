@@ -221,7 +221,7 @@ void Gauntlet::open(const fs::path& dir, int64_t max_steps) {
                                            config_.game_cap_seconds};
         ladder_.open(settings, config_.nexto_ladder_path, dir_.parent_path() / NextoLadder::CALIBRATED_FILE,
                      calibration, rungs_.front());
-        std::cout << "Evaluation Reference: Nexto at 1500 Elo in";
+        std::cout << "Evaluation reference: Nexto at 1500 Elo in";
         for (const size_t size : nexto_sizes_) std::cout << " " << size << "v" << size;
         std::cout << " (ladder from " << ladder_.source().string() << ")";
         for (const size_t size : config_.team_sizes) {
@@ -245,7 +245,7 @@ void Gauntlet::open(const fs::path& dir, int64_t max_steps) {
             std::ostringstream range;
             range.precision(0);
             range << std::fixed << lowest << " to " << highest;
-            std::cout << "Nexto Ladder: this ladder's rung ratings are known to +-" << range.str() << " Elo, which the "
+            std::cout << "Nexto ladder: this ladder's rung ratings are known to +-" << range.str() << " Elo, which the "
                       << "ratings' error bars don't include, so a rating's distance to Nexto is that much less "
                       << "certain.\n";
         }

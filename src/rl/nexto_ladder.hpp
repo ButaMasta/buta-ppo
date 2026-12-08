@@ -12,9 +12,7 @@
 
 namespace buta_ppo::rl {
 
-/**
- * @brief The evaluation settings a ladder's ratings depend on.
- */
+// The evaluation settings a ladder's ratings depend on.
 struct NextoLadderSettings {
     std::string model_path; // Nexto's TorchScript file.
     float pos_jitter = 0.0f; // Of the eval kickoffs.
@@ -23,13 +21,13 @@ struct NextoLadderSettings {
 };
 
 /**
- * @brief Nexto at a ladder of betas (`NextoOptions::beta`, more random play further down), with every rung's frozen
- * rating per team size: evaluation's fixed reference.
+ * @brief Nexto at a ladder of betas (`NextoOptions::beta`, more random play further down) and each rung's frozen
+ * rating per team size, which put evaluation's ratings on a fixed scale.
  *
  * Nexto at beta 1, playing its best action, is 1500 Elo in every team size it plays (1v1 to 3v3). Each weaker rung is
- * rated, top down, from Nexto-vs-Nexto games against the rungs above it, already rated. The ratings depend only on Nexto
- * and the start states' distribution (the jittered eval kickoffs and the game cap), not on the learner, so a ladder
- * calibrated once ships with the framework, and one is calibrated at startup only when those settings differ.
+ * rated, top down, from Nexto-vs-Nexto games against the rungs above it, already rated. The ratings depend only on
+ * Nexto and the start states' distribution (the jittered eval kickoffs and the game cap), not on the learner, so a
+ * ladder calibrated once ships with the framework, and one is calibrated at startup only when those settings differ.
  *
  * Ladder files hold the settings they were calibrated with (`fingerprint`), then a `---` line, then one row per rung
  * and team size: `beta team_size rating std_error`, ratings in BT units (× 400 / ln 10 for Elo).
@@ -48,10 +46,8 @@ public:
     // The settings' lines of a ladder file.
     [[nodiscard]] static std::string fingerprint(const NextoLadderSettings& settings);
 
-    /**
-     * @brief How a calibration plays: start states per team size and pairing, each from both sides, and how many
-     * rungs above each rung it plays.
-     */
+    // How a calibration plays. `bank_size` start states per team size and pairing, each from both sides, against
+    // `rungs_above` rungs above each rung.
     struct Calibration {
         size_t bank_size = 64;
         uint32_t bank_seed = 12345;
@@ -61,21 +57,17 @@ public:
         size_t max_players_per_team = 3; // Sizes the obs the envs build, unused by Nexto.
         int ticks_per_step = 8;
         int virtual_draws = 1;
-        // Games built at once, about 2 MiB of memory each. Larger calibrations play in rounds of pairings.
+        // Games built at once. A larger calibration plays in rounds of pairings in the same envs.
         size_t max_games_at_once = 768;
     };
 
-    /**
-     * @brief Plays every rung against the rungs above it in team sizes 1 to 3, and fits their ratings top down.
-     * Returns the ladder file's text.
-     */
+    // Plays every rung against the rungs above it in team sizes 1 to 3, fits their ratings top down, and returns the
+    // ladder file's text.
     [[nodiscard]] static std::string calibrate(const NextoLadderSettings& settings, const Calibration& calibration,
                                                const std::shared_ptr<external::NextoBot>& nexto);
 
-    /**
-     * @brief Loads the ladder whose settings match: `shipped`, else `calibrated`, else calibrates one (announced on the
-     * console) and saves it as `calibrated`.
-     */
+    // Loads `shipped` if it was calibrated with `settings`, else `calibrated`, else calibrates a ladder, saying so on
+    // the console, and saves it as `calibrated`.
     void open(const NextoLadderSettings& settings, const std::filesystem::path& shipped,
               const std::filesystem::path& calibrated, const Calibration& calibration,
               const std::shared_ptr<external::NextoBot>& nexto);
@@ -94,7 +86,8 @@ private:
     uint64_t hash_ = 0;
     std::filesystem::path source_;
 
-    // Parses a ladder file's text if it was calibrated with these settings and has every rung in every team size.
+    // Takes the ratings from a ladder file's text if it was calibrated with `settings` and has every rung in every team
+    // size. Returns false, changing nothing, otherwise.
     bool parse(const std::string& text, const NextoLadderSettings& settings);
 };
 
