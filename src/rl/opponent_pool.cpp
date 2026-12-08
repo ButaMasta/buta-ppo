@@ -31,14 +31,6 @@ std::optional<int64_t> snapshot_steps(const fs::path& path) {
     if (path.extension() != SNAPSHOT_EXT) return std::nullopt;
     return util::parse_steps(path.stem().string());
 }
-
-std::string join_sizes(const std::vector<int64_t>& sizes) {
-    std::string out;
-    for (const int64_t size : sizes) {
-        out += " " + std::to_string(size);
-    }
-    return out;
-}
 } // namespace
 
 OpponentPool::OpponentPool(const PFSPConfig& config, const ModelConfig& model_config, uint32_t seed)
@@ -50,22 +42,12 @@ OpponentPool::OpponentPool(const PFSPConfig& config, const ModelConfig& model_co
     }
 }
 
-std::string OpponentPool::meta_text() const {
-    const ActorCriticConfig& network = model_config_.network;
-    return "obs_size " + std::to_string(network.obs_size) + "\n" +
-           "action_size " + std::to_string(network.action_size) + "\n" +
-           "shared_layers" + join_sizes(network.shared_layers) + "\n" +
-           "actor_layers" + join_sizes(network.actor_layers) + "\n" +
-           "critic_layers" + join_sizes(network.critic_layers) + "\n" +
-           "use_layer_norm " + std::to_string(network.use_layer_norm ? 1 : 0) + "\n";
-}
-
 void OpponentPool::open(const fs::path& dir, int64_t max_steps) {
     dir_ = dir;
     snapshots_.clear();
 
     // A pool of a different network shape can't be loaded into the opponent slots.
-    if (const auto stale = util::open_dir_with_meta(dir_, meta_text())) {
+    if (const auto stale = util::open_dir_with_meta(dir_, network_shape_text(model_config_.network))) {
         std::cout << "PFSP pool at " << dir_.string() << " was saved with a different network shape. "
                   << "Moved it to " << stale->string() << " and started a fresh pool.\n";
     }

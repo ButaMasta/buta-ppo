@@ -375,4 +375,20 @@ std::string describe_model_config(const ModelConfig& config) {
            ", ticks_per_step " + std::to_string(config.ticks_per_step);
 }
 
+std::string network_shape_text(const ActorCriticConfig& config) {
+    const auto sizes = [](const std::vector<int64_t>& layers) {
+        std::string out;
+        for (const int64_t size : layers) {
+            out += " " + std::to_string(size);
+        }
+        return out;
+    };
+    return "obs_size " + std::to_string(config.obs_size) + "\n" +
+           "action_size " + std::to_string(config.action_size) + "\n" +
+           "shared_layers" + sizes(config.shared_layers) + "\n" +
+           "actor_layers" + sizes(config.actor_layers) + "\n" +
+           "critic_layers" + sizes(config.critic_layers) + "\n" +
+           "use_layer_norm " + std::to_string(config.use_layer_norm ? 1 : 0) + "\n";
+}
+
 } // namespace buta_ppo::rl

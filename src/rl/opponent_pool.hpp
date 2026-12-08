@@ -118,11 +118,6 @@ private:
     [[nodiscard]] static Snapshot make_snapshot(int64_t steps, const ActorCritic& net);
 
     /**
-     * @brief The network shape the snapshots must match, as written to `meta.txt`.
-     */
-    [[nodiscard]] std::string meta_text() const;
-
-    /**
      * @brief Removes the snapshot the learner beats most among those with enough games, or else the oldest.
      * The newest snapshot is never removed. Deletes its file when the pool has a directory.
      */

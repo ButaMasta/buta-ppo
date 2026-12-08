@@ -119,4 +119,7 @@ void save_model(const ActorCritic& model, const ModelConfig& config, const std::
 // One line, for logs and error messages.
 [[nodiscard]] std::string describe_model_config(const ModelConfig& config);
 
+// The network's shape as `<name> <values>` lines, for the meta.txt of a directory whose model files must match it.
+[[nodiscard]] std::string network_shape_text(const ActorCriticConfig& config);
+
 } // namespace buta_ppo::rl

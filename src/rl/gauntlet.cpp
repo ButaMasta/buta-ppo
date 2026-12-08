@@ -72,14 +72,6 @@ std::optional<int64_t> anchor_steps(const fs::path& path) {
     if (!stem.starts_with(ANCHOR_PREFIX)) return std::nullopt;
     return util::parse_steps(std::string_view(stem).substr(std::strlen(ANCHOR_PREFIX)));
 }
-
-std::string join_sizes(const std::vector<int64_t>& sizes) {
-    std::string out;
-    for (const int64_t size : sizes) {
-        out += " " + std::to_string(size);
-    }
-    return out;
-}
 } // namespace
 
 Gauntlet::Gauntlet(const EvalConfig& config, const ModelConfig& model_config, size_t num_threads,
@@ -190,13 +182,14 @@ fs::path Gauntlet::anchor_path(int64_t steps) const {
 }
 
 std::string Gauntlet::meta_text() const {
-    const ActorCriticConfig& network = model_config_.network;
     std::string reference = "reference first_snapshot\n";
     if (!nexto_sizes_.empty()) {
         std::ostringstream nexto;
-        nexto << "reference " << NextoLadder::rung_id(1.0f) << " " << NextoLadder::REFERENCE_ELO << " team_sizes"
-              << join_sizes(std::vector<int64_t>(nexto_sizes_.begin(), nexto_sizes_.end())) << "\n"
-              << "nexto_ladder " << std::hex << ladder_.hash() << "\n";
+        nexto << "reference " << NextoLadder::rung_id(1.0f) << " " << NextoLadder::REFERENCE_ELO << " team_sizes";
+        for (const size_t size : nexto_sizes_) {
+            nexto << " " << size;
+        }
+        nexto << "\nnexto_ladder " << std::hex << ladder_.hash() << "\n";
         reference = nexto.str();
     }
     return reference +
@@ -208,12 +201,7 @@ std::string Gauntlet::meta_text() const {
            "virtual_draws " + std::to_string(config_.virtual_draws) + "\n" +
            "ticks_per_step " + std::to_string(model_config_.ticks_per_step) + "\n" +
            "max_players_per_team " + std::to_string(model_config_.max_players_per_team) + "\n" +
-           "obs_size " + std::to_string(network.obs_size) + "\n" +
-           "action_size " + std::to_string(network.action_size) + "\n" +
-           "shared_layers" + join_sizes(network.shared_layers) + "\n" +
-           "actor_layers" + join_sizes(network.actor_layers) + "\n" +
-           "critic_layers" + join_sizes(network.critic_layers) + "\n" +
-           "use_layer_norm " + std::to_string(network.use_layer_norm ? 1 : 0) + "\n";
+           network_shape_text(model_config_.network);
 }
 
 void Gauntlet::open(const fs::path& dir, int64_t max_steps) {
