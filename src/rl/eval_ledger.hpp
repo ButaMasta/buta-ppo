@@ -1,6 +1,7 @@
 // buta-ppo/src/rl/eval_ledger.hpp
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -20,8 +21,8 @@ class EvalLedger {
 public:
     struct Result {
         int64_t learner_steps = 0;
-        int team_size = 0;
-        std::string opponent; // opponent name: "snapshot_50000000" or "nexto_beta_1.0"
+        size_t team_size = 0;
+        std::string opponent; // An anchor's id, like "snapshot_50000000", or a Nexto rung's, like "nexto_beta_1.0"
         int wins = 0;
         int losses = 0;
         int draws = 0;
@@ -29,8 +30,8 @@ public:
 
     struct Rating {
         int64_t learner_steps = 0;
-        int team_size = 0;
-        double rating = 0.0; // BT units, not Elo
+        size_t team_size = 0;
+        double rating = 0.0; // In Bradley–Terry units, × 400/ln 10 for Elo.
         double std_error = 0.0;
     };
 
@@ -42,7 +43,7 @@ public:
     void add_rating(const Rating& rating);
 
     // The learner's rating at `learner_steps` in `team_size`, if one was recorded.
-    [[nodiscard]] std::optional<Rating> find_rating(int64_t learner_steps, int team_size) const;
+    [[nodiscard]] std::optional<Rating> find_rating(int64_t learner_steps, size_t team_size) const;
 
     [[nodiscard]] const std::vector<Result>& results() const { return results_; }
     [[nodiscard]] const std::vector<Rating>& ratings() const { return ratings_; }

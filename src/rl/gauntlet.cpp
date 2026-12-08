@@ -263,7 +263,7 @@ void Gauntlet::open(const fs::path& dir, int64_t max_steps) {
 
         if (*steps > max_steps) {
             util::remove_with_retry(entry.path());
-            std::cout << "Deleted Evaluation Anchor " << entry.path().filename().string()
+            std::cout << "Deleted evaluation anchor " << entry.path().filename().string()
                       << ", which is newer than the resumed checkpoint.\n";
             continue;
         }
@@ -273,7 +273,7 @@ void Gauntlet::open(const fs::path& dir, int64_t max_steps) {
         });
         if (!rated) {
             util::remove_with_retry(entry.path());
-            std::cout << "Deleted Evaluation Anchor " << entry.path().filename().string()
+            std::cout << "Deleted evaluation anchor " << entry.path().filename().string()
                       << ", which has no rating values.\n";
             continue;
         }
@@ -292,7 +292,7 @@ void Gauntlet::open(const fs::path& dir, int64_t max_steps) {
 const EvalLedger::Rating* Gauntlet::latest_rating(size_t team_size) const {
     const EvalLedger::Rating* latest = nullptr;
     for (const EvalLedger::Rating& row : ledger_.ratings()) {
-        if (row.team_size == static_cast<int>(team_size)) latest = &row;
+        if (row.team_size == team_size) latest = &row;
     }
     return latest;
 }
@@ -301,7 +301,7 @@ std::optional<double> Gauntlet::predicted_score(int64_t anchor) const {
     double score_sum = 0.0;
     int rated_sizes = 0;
     for (const size_t size : config_.team_sizes) {
-        const std::optional<EvalLedger::Rating> anchor_rating = ledger_.find_rating(anchor, static_cast<int>(size));
+        const std::optional<EvalLedger::Rating> anchor_rating = ledger_.find_rating(anchor, size);
         const EvalLedger::Rating* learner_rating = latest_rating(size);
         if (!anchor_rating || !learner_rating) continue;
 
@@ -337,7 +337,7 @@ EvalResult Gauntlet::run(int64_t learner_steps, ActorCritic learner) {
         // The first anchor is the reference, rated 0 in every team size. Its file is saved before the ledger, so an
         // interrupted save leaves an orphan file that `open` deletes, never a rating without its anchor.
         for (const size_t size : team_sizes) {
-            ledger_.add_rating({learner_steps, static_cast<int>(size), 0.0, 0.0});
+            ledger_.add_rating({learner_steps, size, 0.0, 0.0});
             result.sizes.push_back({.team_size = size});
         }
         promote(learner_steps, learner);
@@ -364,7 +364,7 @@ EvalResult Gauntlet::run(int64_t learner_steps, ActorCritic learner) {
 
         // Every result goes into the ledger. Each team size is rated against the anchors with a frozen rating in it.
         for (size_t size_idx = 0; size_idx < team_sizes.size(); size_idx++) {
-            const int size = static_cast<int>(team_sizes[size_idx]);
+            const size_t size = team_sizes[size_idx];
             for (size_t slot = 0; slot < real_slots; slot++) {
                 const size_t first = slot * games_per_slot + size_idx * games_per_size;
                 const Tally t = count_games(*env_, first, first + games_per_size);
@@ -407,7 +407,7 @@ EvalResult Gauntlet::run(int64_t learner_steps, ActorCritic learner) {
             const double start_rating = latest ? latest->rating : rated[size_idx].front().rating;
             fit = fit_learner_rating(rated[size_idx], start_rating, config_.virtual_draws);
         }
-        ledger_.add_rating({learner_steps, static_cast<int>(size), fit.rating, fit.std_error});
+        ledger_.add_rating({learner_steps, size, fit.rating, fit.std_error});
         size_result.elo = fit.rating * ELO_PER_RATING;
         size_result.elo_std_error = fit.std_error * ELO_PER_RATING;
 
@@ -581,8 +581,7 @@ void Gauntlet::play_nexto(int64_t learner_steps, ActorCritic& learner, std::vect
             // A size whose search ended replays its rung while others search: the same games, counted once.
             if (!s.played[s.rung]) {
                 s.played[s.rung] = 1;
-                ledger_.add_result({learner_steps, static_cast<int>(size), NextoLadder::rung_id(r.beta), r.wins,
-                                    r.losses, r.draws});
+                ledger_.add_result({learner_steps, size, NextoLadder::rung_id(r.beta), r.wins, r.losses, r.draws});
                 rated[index_of(config_.team_sizes, size)].push_back({ladder_.rating(s.rung, size), r.wins, r.losses,
                                                                      r.draws});
                 result.nexto_played.push_back(r);

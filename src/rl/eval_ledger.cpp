@@ -5,8 +5,8 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <sstream>
 #include <optional>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -23,14 +23,13 @@ void EvalLedger::open(const fs::path& dir, const std::string& meta, int64_t max_
     ratings_.clear();
 
     if (const auto stale = util::open_dir_with_meta(dir_, meta)) {
-        std::cout << "Evaluation Ledger at " << dir_.string() << " was saved with different evaluation settings. "
+        std::cout << "Evaluation ledger at " << dir_.string() << " was saved with different evaluation settings. "
                   << "Moved it to " << stale->string() << " and started a fresh ledger.\n";
     }
 
     if (std::ifstream in(dir_ / RESULTS_FILE); in) {
         Result row;
         while (in >> row.learner_steps >> row.team_size >> row.opponent >> row.wins >> row.losses >> row.draws) {
-            // TODO 2: keep the row unless it's newer than max_steps.
             if (row.learner_steps > max_steps) continue;
             results_.push_back(row);
         }
@@ -39,7 +38,6 @@ void EvalLedger::open(const fs::path& dir, const std::string& meta, int64_t max_
     if (std::ifstream in(dir_ / RATINGS_FILE); in) {
         Rating row;
         while (in >> row.learner_steps >> row.team_size >> row.rating >> row.std_error) {
-            // TODO 2: keep the row unless it's newer than max_steps.
             if (row.learner_steps > max_steps) continue;
             ratings_.push_back(row);
         }
@@ -50,7 +48,6 @@ void EvalLedger::open(const fs::path& dir, const std::string& meta, int64_t max_
     std::cout << "Loaded " << ratings_.size() << " evaluation ratings from " << dir_.string() << "\n";
 }
 
-
 void EvalLedger::add_result(const Result& result) {
     results_.push_back(result);
 }
@@ -59,7 +56,7 @@ void EvalLedger::add_rating(const Rating& rating) {
     ratings_.push_back(rating);
 }
 
-std::optional<EvalLedger::Rating> EvalLedger::find_rating(int64_t learner_steps, int team_size) const {
+std::optional<EvalLedger::Rating> EvalLedger::find_rating(int64_t learner_steps, size_t team_size) const {
     for (const Rating& rating : ratings_) {
         if (rating.learner_steps == learner_steps && rating.team_size == team_size) {
             return rating;
@@ -72,17 +69,17 @@ void EvalLedger::save() const {
     if (dir_.empty()) return;
 
     std::ostringstream out_results;
-    out_results << std::setprecision(17);
     for (const Result& result : results_) {
-        out_results << result.learner_steps << " " << result.team_size << " " << result.opponent 
-        << " " << result.wins << " " << result.losses << " " << result.draws << "\n";
+        out_results << result.learner_steps << " " << result.team_size << " " << result.opponent << " "
+                    << result.wins << " " << result.losses << " " << result.draws << "\n";
     }
     util::write_text_file(dir_ / RESULTS_FILE, out_results.str());
 
     std::ostringstream out_ratings;
     out_ratings << std::setprecision(17);
     for (const Rating& rating : ratings_) {
-        out_ratings << rating.learner_steps << " " << rating.team_size << " " << rating.rating << " " << rating.std_error << "\n";
+        out_ratings << rating.learner_steps << " " << rating.team_size << " " << rating.rating << " "
+                    << rating.std_error << "\n";
     }
     util::write_text_file(dir_ / RATINGS_FILE, out_ratings.str());
 }
