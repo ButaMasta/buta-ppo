@@ -42,9 +42,16 @@ constexpr double LEAVE_TARGET_MARGIN = 0.05;
 // another machine or a `taskset`, and a difference this small is close to the measurement noise.
 constexpr double PREFER_UNPINNED_MARGIN = 0.02;
 
+// About the measurement noise of a Worst score. Smaller differences aren't worth mentioning.
+constexpr double NOISE = 0.01;
+
 // Assumed speed and time to build a config's runner, for the time estimate shown before starting.
 constexpr double ESTIMATE_SPS = 500'000.0;
 constexpr double ESTIMATE_SECONDS_PER_BUILD = 3.0;
+
+// The two workloads, as indices into a candidate's timings.
+constexpr int LIGHT = 0;
+constexpr int HEAVY = 1;
 
 struct CpuSetup {
     std::string name;
@@ -53,23 +60,25 @@ struct CpuSetup {
     std::vector<int> worker_cpus;
 };
 
-/**
- * @brief One measured config and its results.
- */
+// One measured config and its results.
 struct Candidate {
     CpuSetup setup;
     size_t envs = 0;
     size_t steps_per_agent = 0;
     int64_t steps_per_update = 0;
-    // Indexed light, heavy. Every measured update of every round.
+    // Indexed by `LIGHT`/`HEAVY`. Every measured update of every round.
     std::vector<double> update_seconds[2];
     std::vector<double> rollout_seconds[2];
     std::vector<double> physics_wait[2];
     // Why the config couldn't be built, e.g. too few PFSP envs per group at this env count. Empty when it could.
     std::string skip_reason;
 
-    [[nodiscard]] bool measured() const { return !update_seconds[0].empty() && !update_seconds[1].empty(); }
+    [[nodiscard]] bool measured() const { return !update_seconds[LIGHT].empty() && !update_seconds[HEAVY].empty(); }
 };
+
+void append(std::vector<double>& to, const std::vector<double>& from) {
+    to.insert(to.end(), from.begin(), from.end());
+}
 
 double median(std::vector<double> values) {
     if (values.empty()) return std::numeric_limits<double>::quiet_NaN();
@@ -109,9 +118,7 @@ bool same_setup(const CpuSetup& a, const CpuSetup& b) {
     return a.threads == b.threads && a.main_cpus == b.main_cpus && a.worker_cpus == b.worker_cpus;
 }
 
-/**
- * @brief The CPU setups to compare: the current config, a few unpinned thread counts, and the main thread pinned.
- */
+// The CPU setups to compare, which are the current config, a few unpinned thread counts, and the main thread pinned.
 std::vector<CpuSetup> make_cpu_setups(const RunnerConfig& config, const std::vector<int>& allowed) {
     std::vector<CpuSetup> setups;
     const auto add = [&](CpuSetup setup) {
@@ -141,7 +148,9 @@ std::vector<CpuSetup> make_cpu_setups(const RunnerConfig& config, const std::vec
         std::vector<int> other_cores;
         std::vector<int> other_cpus;
         for (const int cpu : allowed) {
-            if (std::find(fastest.cpus.begin(), fastest.cpus.end(), cpu) == fastest.cpus.end()) other_cores.push_back(cpu);
+            if (std::find(fastest.cpus.begin(), fastest.cpus.end(), cpu) == fastest.cpus.end()) {
+                other_cores.push_back(cpu);
+            }
             if (cpu != main_cpu) other_cpus.push_back(cpu);
         }
         add({"Main pinned alone on a core", other_cores.size(), {main_cpu}, other_cores});
@@ -154,9 +163,8 @@ double total_sps(const Candidate& c, int workload) {
     return static_cast<double>(c.steps_per_update) / median(c.update_seconds[workload]);
 }
 
-/**
- * @brief Each candidate's worst share of the best total SPS over the two workloads.
- */
+// Each candidate's Worst score, the lower of its light and heavy total SPS (training included), each as a share of the
+// best in its workload, so a candidate that's fast in both workloads scores highest.
 std::vector<double> worst_shares(const std::vector<Candidate>& candidates) {
     double best[2] = {0.0, 0.0};
     for (const Candidate& c : candidates) {
@@ -164,11 +172,12 @@ std::vector<double> worst_shares(const std::vector<Candidate>& candidates) {
     }
     std::vector<double> shares;
     for (const Candidate& c : candidates) {
-        shares.push_back(std::min(total_sps(c, 0) / best[0], total_sps(c, 1) / best[1]));
+        shares.push_back(std::min(total_sps(c, LIGHT) / best[LIGHT], total_sps(c, HEAVY) / best[HEAVY]));
     }
     return shares;
 }
 
+// The eligible candidate with the best Worst score.
 size_t best_index(const std::vector<Candidate>& candidates, const std::vector<bool>& eligible) {
     const std::vector<double> shares = worst_shares(candidates);
     size_t best = 0;
@@ -194,9 +203,9 @@ void print_table(const std::vector<Candidate>& candidates, size_t marked) {
         if (!c.setup.main_cpus.empty()) name += " (CPU " + cpu_ranges(c.setup.main_cpus) + ")";
         std::cout << (i == marked ? "  > " : "    ") << std::left << std::setw(42) << name << std::right
                   << std::setw(8) << c.setup.threads << std::setw(6) << c.envs << std::setw(13) << c.steps_per_agent
-                  << std::setw(12) << static_cast<int64_t>(total_sps(c, 0))
-                  << std::setw(12) << static_cast<int64_t>(total_sps(c, 1))
-                  << std::setw(11) << std::fixed << std::setprecision(0) << 100.0 * median(c.physics_wait[1]) << "%"
+                  << std::setw(12) << static_cast<int64_t>(total_sps(c, LIGHT))
+                  << std::setw(12) << static_cast<int64_t>(total_sps(c, HEAVY))
+                  << std::setw(11) << std::fixed << std::setprecision(0) << 100.0 * median(c.physics_wait[HEAVY]) << "%"
                   << std::setw(7) << std::setprecision(1) << 100.0 * shares[i] << "%" << std::defaultfloat << "\n";
     }
 }
@@ -257,7 +266,8 @@ void PPORunner::run_benchmark(const std::atomic<bool>& stop_flag) {
     const auto make_candidate = [&](const CpuSetup& setup, double env_factor) {
         Candidate c;
         c.setup = setup;
-        c.envs = std::max<size_t>(2, static_cast<size_t>(std::lround(static_cast<double>(target_envs) * env_factor)));
+        c.envs = std::max<size_t>(2,
+                                  static_cast<size_t>(std::lround(static_cast<double>(target_envs) * env_factor)));
         return c;
     };
     // The main thread is unpinned first, since on Linux the workers of an unpinned config inherit its CPUs.
@@ -324,11 +334,13 @@ void PPORunner::run_benchmark(const std::atomic<bool>& stop_flag) {
                     if (stop_flag) break;
                     const int workload = (round + n) % 2;
                     std::cout << "\r | Round " << round + 1 << "/" << ROUNDS << ", config " << k + 1 << "/"
-                              << candidates.size() << (workload ? ", heavy" : ", light") << "    " << std::flush;
-                    const UpdateSample sample = runner->measure_updates(workload == 1, WARMUP_UPDATES, MEASURED_UPDATES);
-                    c.update_seconds[workload].insert(c.update_seconds[workload].end(), sample.update_seconds.begin(), sample.update_seconds.end());
-                    c.rollout_seconds[workload].insert(c.rollout_seconds[workload].end(), sample.rollout_seconds.begin(), sample.rollout_seconds.end());
-                    c.physics_wait[workload].insert(c.physics_wait[workload].end(), sample.physics_wait.begin(), sample.physics_wait.end());
+                              << candidates.size() << (workload == HEAVY ? ", heavy" : ", light") << "    "
+                              << std::flush;
+                    const UpdateSample sample =
+                        runner->measure_updates(workload == HEAVY, WARMUP_UPDATES, MEASURED_UPDATES);
+                    append(c.update_seconds[workload], sample.update_seconds);
+                    append(c.rollout_seconds[workload], sample.rollout_seconds);
+                    append(c.physics_wait[workload], sample.physics_wait);
                 }
                 runner.reset();
                 c10::cuda::CUDACachingAllocator::emptyCache();
@@ -353,7 +365,7 @@ void PPORunner::run_benchmark(const std::atomic<bool>& stop_flag) {
         return measured;
     };
 
-    // Phase 1: the CPU setups at the same env count.
+    // First the CPU setups, all at the target env count.
     std::cout << "\nComparing CPU setups...\n";
     std::vector<Candidate> cpu_candidates;
     for (const CpuSetup& setup : setups) {
@@ -376,16 +388,15 @@ void PPORunner::run_benchmark(const std::atomic<bool>& stop_flag) {
     {
         const Candidate& first = measured_cpu.front();
         std::vector<double> train_seconds;
-        for (size_t u = 0; u < first.update_seconds[0].size(); u++) {
-            train_seconds.push_back(first.update_seconds[0][u] - first.rollout_seconds[0][u]);
+        for (size_t u = 0; u < first.update_seconds[LIGHT].size(); u++) {
+            train_seconds.push_back(first.update_seconds[LIGHT][u] - first.rollout_seconds[LIGHT][u]);
         }
-        std::cout << " | Train:    " << std::fixed << std::setprecision(4) << median(train_seconds) << "s per update of "
-                  << first.steps_per_update << " steps in " << config_.num_minibatches
+        std::cout << " | Train:    " << std::fixed << std::setprecision(4) << median(train_seconds)
+                  << "s per update of " << first.steps_per_update << " steps in " << config_.num_minibatches
                   << (config_.num_minibatches == 1 ? " minibatch\n" : " minibatches\n") << std::defaultfloat;
     }
 
-    // Total SPS includes training. Worst is the lower of the light and heavy SPS, each as a share of the best in its
-    // column, so a setup that's fast in both workloads scores highest.
+    // The fastest setup, or the fastest unpinned one within PREFER_UNPINNED_MARGIN of it.
     size_t best_cpu = best_index(measured_cpu, std::vector<bool>(measured_cpu.size(), true));
     bool preferred_unpinned = false;
     if (is_pinned(measured_cpu[best_cpu].setup)) {
@@ -408,7 +419,7 @@ void PPORunner::run_benchmark(const std::atomic<bool>& stop_flag) {
                   << " points of a pinned one. Pinned CPU ids don't carry over to other machines.\n";
     }
 
-    // Phase 2: env counts for the fastest setup.
+    // Then more env counts for the fastest setup.
     std::vector<Candidate> env_candidates = {measured_cpu[best_cpu]};
     std::vector<Candidate> env_attempts; // Every env count tried, for listing the ones that couldn't be built.
     if (finished_cpu) {
@@ -431,8 +442,9 @@ void PPORunner::run_benchmark(const std::atomic<bool>& stop_flag) {
 
     // The target env count is recommended, unless one with steps per agent near it is clearly faster.
     const Candidate& target = measured_cpu[best_cpu];
-    const auto target_index = static_cast<size_t>(std::distance(env_candidates.begin(),
-        std::find_if(env_candidates.begin(), env_candidates.end(), [&](const Candidate& c) { return c.envs == target.envs; })));
+    const auto is_target = [&](const Candidate& c) { return c.envs == target.envs; };
+    const auto target_index = static_cast<size_t>(
+        std::find_if(env_candidates.begin(), env_candidates.end(), is_target) - env_candidates.begin());
     const auto wanted_steps = static_cast<double>(target.steps_per_agent);
     std::vector<bool> eligible;
     for (const Candidate& c : env_candidates) {
@@ -441,43 +453,45 @@ void PPORunner::run_benchmark(const std::atomic<bool>& stop_flag) {
     }
     const std::vector<double> env_shares = worst_shares(env_candidates);
     const size_t fastest_near = best_index(env_candidates, eligible);
-    const bool leave_target = env_shares[fastest_near] - env_shares[target_index] >= LEAVE_TARGET_MARGIN;
+    const double gain = env_shares[fastest_near] - env_shares[target_index];
+    const bool leave_target = gain >= LEAVE_TARGET_MARGIN;
     const size_t best_env = leave_target ? fastest_near : target_index;
     if (env_candidates.size() > 1) {
         std::cout << "Env counts for that setup (> recommended):\n";
         print_table(env_candidates, best_env);
         const Candidate& near = env_candidates[fastest_near];
         if (leave_target) {
-            std::cout << "Recommended " << near.envs << " envs (" << near.steps_per_agent << " steps per agent) over the target's "
-                      << target.steps_per_agent << ", since it scored " << std::fixed << std::setprecision(1)
-                      << 100.0 * (env_shares[fastest_near] - env_shares[target_index]) << std::defaultfloat
+            std::cout << "Recommended " << near.envs << " envs (" << near.steps_per_agent
+                      << " steps per agent) over the target's " << target.steps_per_agent << ", since it scored "
+                      << std::fixed << std::setprecision(1) << 100.0 * gain << std::defaultfloat
                       << " points higher. Set num_envs to keep the target instead.\n";
-        } else if (fastest_near != target_index && env_shares[fastest_near] - env_shares[target_index] >= 0.01) {
-            std::cout << "Kept the target's " << target.steps_per_agent << " steps per agent. " << near.envs << " envs ("
-                      << near.steps_per_agent << " steps per agent) scored " << std::fixed << std::setprecision(1)
-                      << 100.0 * (env_shares[fastest_near] - env_shares[target_index]) << std::defaultfloat
-                      << " points higher, under the " << std::lround(100.0 * LEAVE_TARGET_MARGIN) << " needed to move.\n";
+        } else if (fastest_near != target_index && gain >= NOISE) {
+            std::cout << "Kept the target's " << target.steps_per_agent << " steps per agent. " << near.envs
+                      << " envs (" << near.steps_per_agent << " steps per agent) scored " << std::fixed
+                      << std::setprecision(1) << 100.0 * gain << std::defaultfloat << " points higher, under the "
+                      << std::lround(100.0 * LEAVE_TARGET_MARGIN) << " needed to move.\n";
         }
     }
     print_skipped(env_attempts);
 
     // This runner allocates nothing itself, so the peak since startup is the benchmark runners' peak.
     const auto stats = c10::cuda::CUDACachingAllocator::getDeviceStats(c10::cuda::current_device());
-    const auto peak_bytes = static_cast<double>(stats.reserved_bytes[static_cast<size_t>(c10::CachingAllocator::StatType::AGGREGATE)].peak);
+    const auto aggregate = static_cast<size_t>(c10::CachingAllocator::StatType::AGGREGATE);
+    const auto peak_bytes = static_cast<double>(stats.reserved_bytes[aggregate].peak);
     const auto total_bytes = static_cast<double>(at::cuda::getCurrentDeviceProperties()->totalGlobalMem);
 
     const Candidate& pick = env_candidates[best_env];
-    std::cout << "\nLight: a fresh policy, mostly in the air. Heavy: scripted cars chasing the ball, about as costly as\n"
+    std::cout << "\nLight: a fresh policy, mostly in the air. Heavy: scripted cars chasing the ball, "
+              << "about as costly as\n"
               << "a bot that keeps touching it. Heavy wait is the share of the rollout spent waiting on physics.\n"
-              << "Peak VRAM: " << std::fixed << std::setprecision(1) << peak_bytes / 1e9 << " GB of " << total_bytes / 1e9
-              << " GB" << std::defaultfloat << "\n"
+              << "Peak VRAM: " << std::fixed << std::setprecision(1) << peak_bytes / 1e9 << " GB of "
+              << total_bytes / 1e9 << " GB" << std::defaultfloat << "\n"
               << "\nRecommended config:\n";
 
     // Values the automatic settings give are printed as 0, so they keep fitting if the machine or the steps per update
     // change. The thread count is automatic like in the constructor, and the env count when target_steps_per_agent
     // picks it.
-    const size_t auto_threads = pick.setup.worker_cpus.empty() ? std::max<size_t>(1, allowed.size() - 1)
-                                                               : pick.setup.worker_cpus.size();
+    const size_t auto_threads = auto_num_threads(pick.setup.worker_cpus, allowed.size());
     size_t auto_envs = 0;
     if (config_.target_steps_per_agent > 0) {
         RunnerConfig from_target = config_;
@@ -488,7 +502,9 @@ void PPORunner::run_benchmark(const std::atomic<bool>& stop_flag) {
     const auto print_line = [](const std::string& code, const std::string& note) {
         constexpr size_t NOTE_COLUMN = 40;
         std::cout << "    " << code;
-        if (!note.empty()) std::cout << std::string(code.size() < NOTE_COLUMN ? NOTE_COLUMN - code.size() : 1, ' ') << "// " << note;
+        if (!note.empty()) {
+            std::cout << std::string(code.size() < NOTE_COLUMN ? NOTE_COLUMN - code.size() : 1, ' ') << "// " << note;
+        }
         std::cout << "\n";
     };
     if (pick.setup.threads == auto_threads) {
@@ -502,8 +518,10 @@ void PPORunner::run_benchmark(const std::atomic<bool>& stop_flag) {
     } else {
         print_line("config.num_envs = " + std::to_string(pick.envs) + ";", "");
     }
-    print_line("config.main_thread_cpus = " + cpu_list(pick.setup.main_cpus) + ";", pick.setup.main_cpus.empty() ? "Unpinned." : "");
-    print_line("config.worker_cpus = " + cpu_list(pick.setup.worker_cpus) + ";", pick.setup.worker_cpus.empty() ? "Unpinned." : "");
+    print_line("config.main_thread_cpus = " + cpu_list(pick.setup.main_cpus) + ";",
+               pick.setup.main_cpus.empty() ? "Unpinned." : "");
+    print_line("config.worker_cpus = " + cpu_list(pick.setup.worker_cpus) + ";",
+               pick.setup.worker_cpus.empty() ? "Unpinned." : "");
 }
 
 } // namespace buta_ppo::rl

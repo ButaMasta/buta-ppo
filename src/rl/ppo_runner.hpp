@@ -221,6 +221,10 @@ struct RunnerConfig {
 // The learner agents that `envs` total envs get, as VecEnv lays them out. PFSP opponents aren't counted.
 [[nodiscard]] size_t learner_agents_for(size_t envs, const RunnerConfig& config);
 
+// The worker count `num_threads = 0` resolves to. Unpinned, one CPU is left for the main thread, which is slower when
+// it has to share every CPU with workers.
+[[nodiscard]] size_t auto_num_threads(const std::vector<int>& worker_cpus, size_t allowed_cpus);
+
 // The lifetime steps of the bot's latest checkpoint in `dir`, the one training resumes from, or 0 without one.
 [[nodiscard]] int64_t latest_checkpoint_steps(const std::string& dir, const std::string& bot_name);
 

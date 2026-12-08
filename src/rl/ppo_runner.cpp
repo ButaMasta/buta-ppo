@@ -147,6 +147,10 @@ size_t learner_agents_for(size_t envs, const RunnerConfig& config) {
     return learners;
 }
 
+size_t auto_num_threads(const std::vector<int>& worker_cpus, size_t allowed_cpus) {
+    return worker_cpus.empty() ? std::max<size_t>(1, allowed_cpus - 1) : worker_cpus.size();
+}
+
 size_t RunnerConfig::total_envs() const {
     if (num_envs > 0) return num_envs;
     if (target_steps_per_agent == 0) {
@@ -228,10 +232,8 @@ PPORunner::PPORunner(const RunnerConfig& config, bool benchmark_child)
     allowed_cpus_ = platform::allowed_cpus().size();
     if (!config_.render) {
         config_.num_envs = config_.total_envs();
-        // Unpinned, one CPU is left for the main thread, which is slower when it has to share every CPU with workers.
         if (config_.num_threads == 0) {
-            config_.num_threads = config_.worker_cpus.empty() ? std::max<size_t>(1, allowed_cpus_ - 1)
-                                                              : config_.worker_cpus.size();
+            config_.num_threads = auto_num_threads(config_.worker_cpus, allowed_cpus_);
         }
 
         // Evaluation rates every even layout trained on, unless the team sizes are set.
