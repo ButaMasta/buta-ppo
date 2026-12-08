@@ -361,9 +361,9 @@ private:
     TelemetryPoint telemetry_;
     std::optional<std::string> stop_reason_;
 
-    // Logs a TensorBoard scalar at the current lifetime steps and records it in `telemetry_`.
-    template <class T>
-    void log_scalar(const std::string& tag, T value);
+    // Logs a TensorBoard scalar at the current lifetime steps and records it in `telemetry_` as the float TensorBoard
+    // got.
+    void log_scalar(const std::string& tag, double value);
 
     // Hands the logged scalars to the OS, warning the first time a write fails.
     void flush_log();

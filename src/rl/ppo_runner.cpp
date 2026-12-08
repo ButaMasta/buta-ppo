@@ -898,10 +898,10 @@ void PPORunner::save_checkpoint(const std::string& dir) const {
     std::cout << "Checkpoint saved to: " << final_dir.string() << "\n";
 }
 
-template <class T>
-void PPORunner::log_scalar(const std::string& tag, T value) {
-    logger_->add_scalar(tag, global_step_, static_cast<float>(value));
-    telemetry_.values[tag] = static_cast<double>(value);
+void PPORunner::log_scalar(const std::string& tag, double value) {
+    const auto logged = static_cast<float>(value);
+    logger_->add_scalar(tag, global_step_, logged);
+    telemetry_.values[tag] = logged;
 }
 
 void PPORunner::flush_log() {
@@ -942,41 +942,41 @@ void PPORunner::write_log_window() {
     for (const auto& [name, totals] : vec_env_->get_reward_breakdown()) {
         total_raw += totals.raw;
         total_magnitude += totals.magnitude;
-        log_scalar("Reward_Components/" + name, static_cast<float>(totals.raw / steps));
-        log_scalar("Reward_Magnitude/" + name, static_cast<float>(totals.magnitude / steps));
+        log_scalar("Reward_Components/" + name, totals.raw / steps);
+        log_scalar("Reward_Magnitude/" + name, totals.magnitude / steps);
     }
-    log_scalar("Reward/Mean_Step", static_cast<float>(total_raw / steps));
-    log_scalar("Reward/Mean_Abs_Step", static_cast<float>(total_magnitude / steps));
+    log_scalar("Reward/Mean_Step", total_raw / steps);
+    log_scalar("Reward/Mean_Abs_Step", total_magnitude / steps);
 
     // Each reward's fraction of the total magnitude, which sums to 1. Skipped when no reward was received.
     if (total_magnitude > 0.0) {
         for (const auto& [name, totals] : vec_env_->get_reward_breakdown()) {
-            log_scalar("Reward_Share/" + name, static_cast<float>(totals.magnitude / total_magnitude));
+            log_scalar("Reward_Share/" + name, totals.magnitude / total_magnitude);
         }
     }
 
     for (const auto& [name, totals] : vec_env_->get_metric_breakdown()) {
         if (totals.count == 0) continue;
-        log_scalar("Metrics/" + name, static_cast<float>(totals.value / totals.count));
+        log_scalar("Metrics/" + name, totals.value / totals.count);
     }
 
-    log_scalar("Episode/Goals", static_cast<float>(window.goals));
-    log_scalar("Episode/Truncations", static_cast<float>(window.no_touch_truncations + window.time_limit_truncations));
-    log_scalar("Episode/Truncations_No_Touch", static_cast<float>(window.no_touch_truncations));
-    log_scalar("Episode/Truncations_Time_Limit", static_cast<float>(window.time_limit_truncations));
+    log_scalar("Episode/Goals", static_cast<double>(window.goals));
+    log_scalar("Episode/Truncations", static_cast<double>(window.no_touch_truncations + window.time_limit_truncations));
+    log_scalar("Episode/Truncations_No_Touch", static_cast<double>(window.no_touch_truncations));
+    log_scalar("Episode/Truncations_Time_Limit", static_cast<double>(window.time_limit_truncations));
 
     // PFSP totals over the window. Truncated episodes aren't counted.
     if (!opponent_slots_.empty()) {
-        log_scalar("PFSP/Pool_Size", static_cast<float>(opponent_pool_->size()));
-        log_scalar("PFSP/Games", static_cast<float>(window.pfsp_games));
+        log_scalar("PFSP/Pool_Size", static_cast<double>(opponent_pool_->size()));
+        log_scalar("PFSP/Games", static_cast<double>(window.pfsp_games));
         if (window.pfsp_games > 0) {
-            log_scalar("PFSP/Win_Rate", static_cast<float>(window.pfsp_wins) / static_cast<float>(window.pfsp_games));
+            log_scalar("PFSP/Win_Rate", static_cast<double>(window.pfsp_wins) / static_cast<double>(window.pfsp_games));
         }
     }
 
     // Trainer metrics are averaged over the window's updates, which all have the same number of steps.
     const auto mean_metric = [&](const std::string& name) {
-        return static_cast<float>(window.train_metrics.at(name) / updates);
+        return window.train_metrics.at(name) / updates;
     };
     log_scalar("Performance/Total_SPS", steps / window.update_seconds);
     log_scalar("Performance/Rollout_SPS", steps / window.rollout_seconds);
@@ -1311,7 +1311,7 @@ void PPORunner::run_evaluation() {
         log_scalar("Skill/" + mode + "_Elo_Std_Error", size.elo_std_error);
         // Against the snapshot anchors, which a run's first evaluation with Nexto doesn't play.
         if (games > 0) {
-            log_scalar("Skill/" + mode + "_Score", (size.wins + size.draws * 0.5f) / games);
+            log_scalar("Skill/" + mode + "_Score", (size.wins + size.draws * 0.5) / games);
             log_scalar("Skill/" + mode + "_Draw_Rate", size.draws / games);
             log_scalar("Skill/" + mode + "_Mean_Game_Seconds", size.mean_game_seconds);
         }
@@ -1333,7 +1333,7 @@ void PPORunner::run_evaluation() {
         }
         std::cout << std::defaultfloat << "\n";
     }
-    log_scalar("Skill/Active_Anchors", static_cast<float>(result.anchors_played.size()));
+    log_scalar("Skill/Active_Anchors", static_cast<double>(result.anchors_played.size()));
     std::cout << " | Eval Played: ";
     for (size_t i = 0; i < result.anchors_played.size(); i++) {
         std::cout << (i == 0 ? "" : ", ") << result.anchors_played[i];
@@ -1348,7 +1348,7 @@ void PPORunner::run_evaluation() {
         }
         std::cout << "\n";
     }
-    log_scalar("Performance/Eval_Time", static_cast<float>(result.seconds));
+    log_scalar("Performance/Eval_Time", result.seconds);
     flush_log();
     std::cout << " | Eval Time:   " << std::fixed << std::setprecision(2) << result.seconds << "s"
               << (result.promoted ? ", the learner is now an anchor" : "") << std::defaultfloat << "\n";
