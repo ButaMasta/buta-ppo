@@ -17,13 +17,13 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
-#include <limits>
 #include <cmath>
-#include <iomanip>
-#include <iostream>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
-#include <ctime>
+#include <iomanip>
+#include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -37,23 +37,20 @@ namespace {
 // File names inside each `<bot name>_<steps>/` checkpoint directory.
 constexpr const char* MODEL_FILE = "model.pt";
 constexpr const char* OPTIMIZER_FILE = "optimizer.pt";
-// Suffix of the PFSP pool's directory, `<bot name>_pool/`, next to the checkpoints.
-// Checkpoint loading skips it, since "pool" isn't a step count.
+// The PFSP pool's directory, `<bot name>_pool/`, and the evaluation's, `<bot name>_eval/`, next to the checkpoints.
+// Checkpoint loading skips both, since neither suffix is a step count.
 constexpr const char* POOL_DIR_SUFFIX = "_pool";
-// Suffix of the Evaluation pool's directory.
 constexpr const char* EVAL_DIR_SUFFIX = "_eval";
 
-/**
- * @brief Converts an episode limit in seconds to physics ticks, 120 per second. 0 stays 0, which turns it off.
- *
- * @throws std::invalid_argument If the limit is negative, not finite, too large, or shorter than one tick.
- */
+using Clock = std::chrono::steady_clock;
+
+// `seconds` in physics ticks, rounded. 0 stays 0, which turns the limit off. Throws when it's negative, not finite,
+// too large for an int, or rounds to 0 ticks. `name` is the config field, for the messages.
 int limit_ticks(float seconds, const std::string& name) {
-    constexpr double TICKS_PER_SECOND = util::game::TICKS_PER_SECOND;
     if (!std::isfinite(seconds) || seconds < 0.0f) {
         throw std::invalid_argument(name + " must be finite and at least 0 (0 turns it off).");
     }
-    const double ticks = std::round(static_cast<double>(seconds) * TICKS_PER_SECOND);
+    const double ticks = std::round(static_cast<double>(seconds) * util::game::TICKS_PER_SECOND);
     if (ticks > static_cast<double>(std::numeric_limits<int>::max())) {
         throw std::invalid_argument(name + " is too large. Set it to 0 to turn the limit off.");
     }
@@ -63,10 +60,9 @@ int limit_ticks(float seconds, const std::string& name) {
     return static_cast<int>(ticks);
 }
 
-/**
- * @brief The newest `<bot name>_<steps>/` directory in `dir` that contains a model, and its steps.
- */
-std::optional<std::pair<fs::path, int64_t>> find_latest_checkpoint(const std::string& dir, const std::string& bot_name) {
+// The newest `<bot name>_<steps>/` directory in `dir` that has a model, and its steps.
+std::optional<std::pair<fs::path, int64_t>> find_latest_checkpoint(const std::string& dir,
+                                                                   const std::string& bot_name) {
     if (!fs::exists(dir)) return std::nullopt;
 
     std::optional<std::pair<fs::path, int64_t>> latest;
@@ -90,6 +86,17 @@ std::optional<std::pair<fs::path, int64_t>> find_latest_checkpoint(const std::st
     }
     return latest;
 }
+
+// The first multiple of `interval` after `steps`. Periodic work lands on these, so it stays on schedule across
+// resumes.
+int64_t next_multiple(int64_t steps, int64_t interval) {
+    return (steps / interval + 1) * interval;
+}
+
+// When a warning was raised, for the reminder line and the summary.
+std::string raised_in(int update) {
+    return update == 0 ? "startup" : "update " + std::to_string(update);
+}
 } // namespace
 
 std::vector<size_t> compute_env_counts(size_t target_total_envs, const std::vector<MatchDistribution>& distributions) {
@@ -111,23 +118,15 @@ std::vector<size_t> compute_env_counts(size_t target_total_envs, const std::vect
 
     std::vector<size_t> counts(distributions.size(), 0);
     size_t allocated = 0;
-    size_t max_weight_idx = 0;
-    float max_weight = -1.0f;
-
     for (size_t i = 0; i < distributions.size(); i++) {
         const float norm_weight = distributions[i].weight / weight_sum;
         counts[i] = static_cast<size_t>(target_total_envs * norm_weight);
         allocated += counts[i];
-
-        if (distributions[i].weight > max_weight) {
-            max_weight = distributions[i].weight;
-            max_weight_idx = i;
-        }
     }
 
-    size_t remainder = target_total_envs - allocated;
-    counts[max_weight_idx] += remainder;
-
+    const auto heaviest = std::max_element(distributions.begin(), distributions.end(),
+        [](const MatchDistribution& a, const MatchDistribution& b) { return a.weight < b.weight; });
+    counts[static_cast<size_t>(heaviest - distributions.begin())] += target_total_envs - allocated;
     return counts;
 }
 
@@ -141,7 +140,7 @@ size_t learner_agents_for(size_t envs, const RunnerConfig& config) {
     size_t learners = 0;
     for (size_t d = 0; d < counts.size(); d++) {
         const MatchDistribution& dist = config.match_distributions[d];
-        // As VecEnv assigns them: a share of the even-team envs, where the past version plays one team.
+        // VecEnv gives a past version one team in this share of each even-team layout's envs.
         size_t opponent_envs = 0;
         if (config.pfsp_cfg.enabled() && !config.render && dist.blue_players == dist.orange_players) {
             opponent_envs = static_cast<size_t>(std::lround(config.pfsp_cfg.envs * static_cast<float>(counts[d])));
@@ -177,25 +176,24 @@ size_t RunnerConfig::total_envs() const {
 PPORunner::PPORunner(const RunnerConfig& config) : PPORunner(config, false) {}
 
 PPORunner::PPORunner(const RunnerConfig& config, bool benchmark_child)
-    : config_(config), device_(torch::cuda::is_available() ? torch::kCUDA : torch::kCPU), benchmark_child_(benchmark_child) {
+    : config_(config), device_(torch::kCUDA), benchmark_child_(benchmark_child) {
     // Training runs at full speed even while another window is in front, and the main thread isn't held up by the
     // workers it wakes.
     platform::reduce_power_throttling();
     platform::disable_priority_boost();
 
-    if (torch::cuda::is_available()) {
-        if (!benchmark_child_) {
-            std::cout << "CUDA detected. Running on GPU.\n";
-        }
-        at::globalContext().setUserEnabledCuDNN(true);
-        at::globalContext().setBenchmarkCuDNN(true);
-
-        // TF32 matmuls for the fp32 rollout inference (training matmuls run in bf16 under autocast).
-        // TF32 keeps fp32 range and accumulation with a 10-bit mantissa, still above bf16's 7.
-        at::globalContext().setAllowTF32CuBLAS(true);
-    } else {
+    if (!torch::cuda::is_available()) {
         throw std::runtime_error("CUDA not found. CPU is currently not supported.");
     }
+    if (!benchmark_child_) {
+        std::cout << "CUDA detected. Running on GPU.\n";
+    }
+    at::globalContext().setUserEnabledCuDNN(true);
+    at::globalContext().setBenchmarkCuDNN(true);
+
+    // TF32 matmuls for the fp32 rollout inference (training matmuls run in bf16 under autocast).
+    // TF32 keeps fp32 range and accumulation with a 10-bit mantissa, still above bf16's 7.
+    at::globalContext().setAllowTF32CuBLAS(true);
 
     if (config_.benchmark && config_.render) {
         throw std::invalid_argument("benchmark and render can't both be set.");
@@ -213,8 +211,10 @@ PPORunner::PPORunner(const RunnerConfig& config, bool benchmark_child)
 
     // A run name is a directory under logs/, which TensorBoard shows as the run.
     const fs::path run_name(config_.run_name);
-    if (run_name.is_absolute() || std::any_of(run_name.begin(), run_name.end(), [](const fs::path& p) { return p == ".."; })) {
-        throw std::invalid_argument("run_name must be a relative path inside logs/, without '..': \"" + config_.run_name + "\".");
+    const auto is_parent = [](const fs::path& p) { return p == ".."; };
+    if (run_name.is_absolute() || std::any_of(run_name.begin(), run_name.end(), is_parent)) {
+        throw std::invalid_argument("run_name must be a relative path inside logs/, without '..': \"" +
+                                    config_.run_name + "\".");
     }
 
     // Converted before the benchmark returns below, so a bad value fails once here instead of in every candidate.
@@ -233,7 +233,8 @@ PPORunner::PPORunner(const RunnerConfig& config, bool benchmark_child)
         config_.num_envs = config_.total_envs();
         // Unpinned, one CPU is left for the main thread, which is slower when it has to share every CPU with workers.
         if (config_.num_threads == 0) {
-            config_.num_threads = config_.worker_cpus.empty() ? std::max<size_t>(1, allowed_cpus_ - 1) : config_.worker_cpus.size();
+            config_.num_threads = config_.worker_cpus.empty() ? std::max<size_t>(1, allowed_cpus_ - 1)
+                                                              : config_.worker_cpus.size();
         }
 
         // Evaluation rates every even layout trained on, unless the team sizes are set.
@@ -278,7 +279,7 @@ int64_t PPORunner::load_latest_checkpoint(const std::string& dir) {
         std::cout << "No valid checkpoints found for bot '" << config_.bot_name << "'. Starting fresh training.\n";
         return 0;
     }
-    const auto& [latest_dir, max_steps] = *latest;
+    const auto& [latest_dir, steps] = *latest;
 
     const std::string model_path = (latest_dir / MODEL_FILE).string();
     const ModelConfig current = model_config();
@@ -286,11 +287,11 @@ int64_t PPORunner::load_latest_checkpoint(const std::string& dir) {
     // Checkpoints saved before models stored their config only get the weight check below.
     const std::optional<ModelConfig> saved = read_model_config(model_path);
     if (saved && (saved->network != current.network || saved->max_players_per_team != current.max_players_per_team)) {
-        throw std::runtime_error("Could not resume from the latest checkpoint, " + model_path + ". It was trained with\n  " +
-                                 describe_model_config(*saved) + "\nbut the config gives\n  " +
-                                 describe_model_config(current) + "\nA changed obs_size or action_size means the obs "
-                                 "builder or action parser changed. Change bot_name or move the checkpoint out of " +
-                                 dir + " to start fresh.");
+        throw std::runtime_error("Could not resume from the latest checkpoint, " + model_path +
+                                 ". It was trained with\n  " + describe_model_config(*saved) +
+                                 "\nbut the config gives\n  " + describe_model_config(current) +
+                                 "\nA changed obs_size or action_size means the obs builder or action parser changed. "
+                                 "Change bot_name or move the checkpoint out of " + dir + " to start fresh.");
     }
     if (saved && saved->ticks_per_step != current.ticks_per_step) {
         warn("The latest checkpoint was trained with ticks_per_step " + std::to_string(saved->ticks_per_step) +
@@ -307,7 +308,7 @@ int64_t PPORunner::load_latest_checkpoint(const std::string& dir) {
                                  "obs builder makes old checkpoints unusable. Change bot_name or move the checkpoint "
                                  "out of " + dir + " to start fresh.");
     }
-    std::cout << "Latest Model Found: " << latest_dir.string() << " (Lifetime Steps: " << max_steps << ")\n";
+    std::cout << "Latest Model Found: " << latest_dir.string() << " (Lifetime Steps: " << steps << ")\n";
 
     const fs::path optimizer_path = latest_dir / OPTIMIZER_FILE;
     if (!fs::exists(optimizer_path)) {
@@ -318,7 +319,7 @@ int64_t PPORunner::load_latest_checkpoint(const std::string& dir) {
         warn("The checkpoint's optimizer state could not be used, see above. Starting with a fresh optimizer.",
              "Fresh optimizer");
     }
-    return max_steps;
+    return steps;
 }
 
 void PPORunner::validate_rewards() {
@@ -331,7 +332,8 @@ void PPORunner::validate_rewards() {
         has_empty_team |= dist.blue_players == 0 || dist.orange_players == 0;
     }
 
-    for (const std::string& warning : reward::validate_reward_entries(config_.reward_entries, largest_team, has_empty_team)) {
+    const auto warnings = reward::validate_reward_entries(config_.reward_entries, largest_team, has_empty_team);
+    for (const std::string& warning : warnings) {
         warn(warning, "Reward config");
     }
 }
@@ -341,7 +343,8 @@ void PPORunner::validate_metrics() {
     for (const auto& dist : config_.match_distributions) {
         if (dist.weight > 0.0f) layouts.emplace_back(dist.blue_players, dist.orange_players);
     }
-    for (const std::string& warning : metric::validate_metric_entries(config_.metric_entries, config_.metric_env_share, layouts)) {
+    const auto warnings = metric::validate_metric_entries(config_.metric_entries, config_.metric_env_share, layouts);
+    for (const std::string& warning : warnings) {
         warn(warning, "Metric config");
     }
 }
@@ -354,14 +357,14 @@ void PPORunner::validate_cpu_pinning() {
     for (const int cpu : config_.main_thread_cpus) {
         if (std::find(config_.worker_cpus.begin(), config_.worker_cpus.end(), cpu) != config_.worker_cpus.end()) {
             warn("main_thread_cpus and worker_cpus share CPU " + std::to_string(cpu)
-                 + ", so the env workers can take turns with the main thread on it.", "Main thread shares CPU " + std::to_string(cpu));
+                 + ", so the env workers can take turns with the main thread on it.",
+                 "Main thread shares CPU " + std::to_string(cpu));
             break;
         }
     }
 }
 
 void PPORunner::setup_dimensions_and_buffers() {
-
     if (config_.render) {
         config_.num_envs = 1;
         config_.num_threads = 1;
@@ -375,8 +378,8 @@ void PPORunner::setup_dimensions_and_buffers() {
                                                                           : config_.setter_distributions,
         config_.reward_entries,
         config_.metric_entries,
-        config_.num_threads, 
-        config_.ticks_per_step, 
+        config_.num_threads,
+        config_.ticks_per_step,
         episode_limits_,
         config_.max_players_per_team,
         config_.render,
@@ -413,16 +416,17 @@ void PPORunner::setup_dimensions_and_buffers() {
         }
         std::ostringstream growth;
         growth << std::fixed << std::setprecision(1)
-               << 100.0 * static_cast<double>(buffer_size_ - target_buffer_size) / static_cast<double>(target_buffer_size);
+               << 100.0 * static_cast<double>(buffer_size_ - target_buffer_size) /
+                      static_cast<double>(target_buffer_size);
         warn("num_minibatches = " + std::to_string(config_.num_minibatches) + " doesn't divide the steps per update "
              "evenly, so each agent's steps per update grew from " + std::to_string(target_buffer_size) + " to " +
              std::to_string(buffer_size_) + " (+" + growth.str() + "% steps, time and memory per update). "
-             "num_minibatches = " + std::to_string(suggested) + " would keep " + std::to_string(target_buffer_size) + ".",
+             "num_minibatches = " + std::to_string(suggested) + " would keep " +
+             std::to_string(target_buffer_size) + ".",
              "Steps per update +" + growth.str() + "%");
     }
 
-    // Initialize staging buffers for deferred truncation critic forward pass.
-    // Reserve about 2× the rows a typical update stages; vectors keep capacity after clear(), so a larger update grows them once.
+    // Room for two truncations per agent and update. `clear()` keeps the capacity, so a larger update grows them once.
     deferred_idx_.reserve(2 * learner_agents_);
     deferred_obs_.reserve(2 * learner_agents_ * obs_size_);
 
@@ -432,7 +436,7 @@ void PPORunner::setup_dimensions_and_buffers() {
     if (!benchmark_child_ && !config_.render) {
         std::cout << "Envs: " << config_.num_envs << " (" << learner_agents_ << " learner agents, " << buffer_size_
                   << " steps each per update), worker threads: " << config_.num_threads << "\n";
-        // Only when metric options are in use, so other configs print as before.
+        // Only when metric options are in use, since otherwise every env computes every metric.
         const bool options_used = config_.metric_env_share < 1.0f ||
             std::any_of(config_.metric_entries.begin(), config_.metric_entries.end(), [](const metric::MetricEntry& e) {
                 return !e.options.layouts.empty() || e.options.env_share.has_value();
@@ -447,7 +451,7 @@ void PPORunner::setup_dimensions_and_buffers() {
 
     config_.ac_cfg.obs_size = static_cast<int64_t>(obs_size_);
     config_.ac_cfg.action_size = static_cast<int64_t>(action_space_size);
-    
+
     actor_critic_ = ActorCritic(config_.ac_cfg);
     actor_critic_->to(device_);
 
@@ -467,35 +471,36 @@ void PPORunner::setup_dimensions_and_buffers() {
         opponent_pool_ = std::make_unique<OpponentPool>(config_.pfsp_cfg, model_config());
     }
 
-    // Setup gauntlet for evaluation.
     if (config_.eval_cfg.enabled() && !config_.render && !benchmark_child_) {
         gauntlet_ = std::make_unique<Gauntlet>(config_.eval_cfg, model_config(), config_.num_threads,
                                                config_.worker_cpus, device_);
     }
 
-    
     buffer_ = std::make_unique<RolloutBuffer>(
         buffer_size_, learner_agents_, obs_size_, action_space_size, device_
     );
 
     // Actions cover every row, since VecEnv reads each agent's action from its row.
     // The step tensors only hold learner rows.
-    const int64_t t_agents = static_cast<int64_t>(total_agents_);
-    const int64_t l_agents = static_cast<int64_t>(learner_agents_);
+    const auto total_rows = static_cast<int64_t>(total_agents_);
+    const auto learner_rows = static_cast<int64_t>(learner_agents_);
+    const int64_t opponent_rows = total_rows - learner_rows;
+    const auto obs_size = static_cast<int64_t>(obs_size_);
+    const auto action_size = static_cast<int64_t>(action_space_size);
+
     const auto cpu_int_opts = torch::TensorOptions().dtype(torch::kInt32).device(torch::kCPU).pinned_memory(true);
-    actions_cpu_ = torch::empty({t_agents}, cpu_int_opts);
+    actions_cpu_ = torch::empty({total_rows}, cpu_int_opts);
 
     const auto float_opts = torch::TensorOptions().dtype(torch::kFloat32).device(device_);
-    step_obs_gpu_ = torch::empty({l_agents, static_cast<int64_t>(obs_size_)}, float_opts);
-    step_masks_gpu_ = torch::empty({l_agents, static_cast<int64_t>(action_space_size)}, float_opts);
-    step_rewards_gpu_ = torch::empty({l_agents}, float_opts);
-    step_term_gpu_ = torch::empty({l_agents}, float_opts);
-    step_trunc_gpu_ = torch::empty({l_agents}, float_opts);
-    step_dones_gpu_ = torch::empty({l_agents}, float_opts);
+    step_obs_gpu_ = torch::empty({learner_rows, obs_size}, float_opts);
+    step_masks_gpu_ = torch::empty({learner_rows, action_size}, float_opts);
+    step_rewards_gpu_ = torch::empty({learner_rows}, float_opts);
+    step_term_gpu_ = torch::empty({learner_rows}, float_opts);
+    step_trunc_gpu_ = torch::empty({learner_rows}, float_opts);
+    step_dones_gpu_ = torch::empty({learner_rows}, float_opts);
 
-    const int64_t o_agents = t_agents - l_agents;
-    opp_obs_gpu_ = torch::empty({o_agents, static_cast<int64_t>(obs_size_)}, float_opts);
-    opp_masks_gpu_ = torch::empty({o_agents, static_cast<int64_t>(action_space_size)}, float_opts);
+    opp_obs_gpu_ = torch::empty({opponent_rows, obs_size}, float_opts);
+    opp_masks_gpu_ = torch::empty({opponent_rows, action_size}, float_opts);
 }
 
 void PPORunner::setup_rollout_groups(const torch::Tensor& obs, const torch::Tensor& masks) {
@@ -642,14 +647,16 @@ void PPORunner::finish_group_step(RolloutGroup& group, size_t step, const env::B
                                + std::to_string(group.buffer_step) + " the insert graph writes next.");
     }
 
-    // Store truncated states for deferred bootstrapping.
+    // Their values come from one batched critic pass at the end of the rollout, see `collect_rollout`.
     const float* truncated = step_res.truncated.data_ptr<float>();
     const float* terminal_obs = step_res.terminal_observations.data_ptr<float>();
     const int64_t obs_size = step_res.terminal_observations.size(1);
 
     for (int64_t i = 0; i < group.learner_count; i++) {
         if (truncated[i] == 0.0f) continue;
-        deferred_idx_.push_back(static_cast<int64_t>(step) * static_cast<int64_t>(learner_agents_) + group.learner_begin + i);
+        const int64_t buffer_index = static_cast<int64_t>(step) * static_cast<int64_t>(learner_agents_) +
+                                     group.learner_begin + i;
+        deferred_idx_.push_back(buffer_index);
         const float* row = terminal_obs + i * obs_size;
         deferred_obs_.insert(deferred_obs_.end(), row, row + obs_size);
     }
@@ -690,9 +697,9 @@ void PPORunner::finish_group_step(RolloutGroup& group, size_t step, const env::B
 }
 
 double PPORunner::collect_rollout() {
-    // Pipelined rollout over two env groups: while one group's physics runs on the workers, the main thread
-    // uploads the other group's results and runs its inference. Each env still acts on its own latest obs
-    // before it advances, so there is no action delay; only the order of steps across groups changes.
+    // While one group's physics runs on the workers, the main thread uploads the other group's results and runs its
+    // inference. Each env still acts on its own latest obs before it advances, so there is no action delay. Only the
+    // order of steps across groups changes.
     RolloutGroup& group_a = *rollout_groups_[0];
     RolloutGroup& group_b = *rollout_groups_[1];
     int* const actions_ptr = actions_cpu_.data_ptr<int>();
@@ -702,9 +709,10 @@ double PPORunner::collect_rollout() {
     // limit, and a share near 0 means the main thread's own work is.
     double physics_wait_seconds = 0.0;
     const auto wait_for_physics = [&] {
-        const auto wait_start = std::chrono::high_resolution_clock::now();
+        const auto wait_start = Clock::now();
         env::BatchedStepResult res = vec_env_->wait();
-        physics_wait_seconds += std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - wait_start).count();
+        const auto wait_end = Clock::now();
+        physics_wait_seconds += std::chrono::duration<double>(wait_end - wait_start).count();
         return res;
     };
 
@@ -742,17 +750,19 @@ double PPORunner::collect_rollout() {
         }
     }
 
-    // Deferred truncations forward pass for values.
-    const int64_t n = static_cast<int64_t>(deferred_idx_.size());
-    if (n > 0) {
-        torch::Tensor deferred_idx_gpu = torch::from_blob(deferred_idx_.data(), n, torch::kInt64).to(device_);
-        torch::Tensor deferred_obs_gpu = torch::from_blob(deferred_obs_.data(), {n, static_cast<int64_t>(obs_size_)}, torch::kFloat32).to(device_);
+    // A truncated episode continues past its last obs, so its last step's reward gets γV of that obs.
+    const int64_t truncations = static_cast<int64_t>(deferred_idx_.size());
+    if (truncations > 0) {
+        torch::Tensor deferred_idx_gpu = torch::from_blob(deferred_idx_.data(), truncations, torch::kInt64).to(device_);
+        torch::Tensor deferred_obs_gpu =
+            torch::from_blob(deferred_obs_.data(), {truncations, static_cast<int64_t>(obs_size_)}, torch::kFloat32)
+                .to(device_);
         torch::Tensor truncated_values;
         {
             torch::NoGradGuard no_grad;
             truncated_values = actor_critic_->forward_critic(deferred_obs_gpu).squeeze(-1);
         }
-        
+
         buffer_->rewards.view({-1}).index_add_(0, deferred_idx_gpu, truncated_values * config_.ppo_cfg.gae_gamma);
     }
     deferred_idx_.clear();
@@ -776,7 +786,7 @@ void PPORunner::print_warning_reminders() const {
     for (const RunWarning& warning : warnings_) {
         if (std::find(shown.begin(), shown.end(), warning.reminder) != shown.end()) continue;
         std::cout << (shown.empty() ? "" : ", ") << warning.reminder << " ("
-                  << (warning.update == 0 ? "startup" : "update " + std::to_string(warning.update)) << ")";
+                  << raised_in(warning.update) << ")";
         shown.push_back(warning.reminder);
     }
     std::cout << "\n";
@@ -788,8 +798,7 @@ void PPORunner::print_warning_summary() const {
     std::cout << std::flush;
     std::cerr << "\nWarnings from this run:\n";
     for (const RunWarning& warning : warnings_) {
-        std::cerr << " [" << (warning.update == 0 ? "startup" : "update " + std::to_string(warning.update)) << "] "
-                  << warning.message << "\n";
+        std::cerr << " [" << raised_in(warning.update) << "] " << warning.message << "\n";
     }
     std::cerr << "\n";
 }
@@ -800,7 +809,7 @@ void PPORunner::check_rollout_bottleneck(double physics_wait) {
     // Phys Wait above this means physics is the limit, below the other the main thread is.
     constexpr double PHYSICS_BOUND = 0.30;
     constexpr double MAIN_BOUND = 0.10;
-    // CPUs without a worker before physics-bound warns. A single one is normal: the main thread's spare hyperthread.
+    // CPUs without a worker before physics-bound warns. One is normal, usually the main thread's spare hyperthread.
     constexpr size_t MIN_IDLE_CPUS = 2;
 
     if (recent_physics_wait_.size() < WINDOW) {
@@ -816,14 +825,15 @@ void PPORunner::check_rollout_bottleneck(double physics_wait) {
     const double median_wait = sorted[WINDOW / 2];
     const int wait_percent = static_cast<int>(std::lround(100.0 * median_wait));
 
-    // CPUs with no worker on them: the main thread takes its pinned CPUs, or one CPU when unpinned. Pinned workers
-    // can't use CPUs outside worker_cpus, and too few threads leave some of their CPUs empty.
+    // The main thread takes its pinned CPUs, or one CPU when unpinned. Pinned workers can't use CPUs outside
+    // worker_cpus, and too few threads leave some of their CPUs empty.
     const std::vector<int>& main_cpus = config_.main_thread_cpus;
     const std::vector<int>& worker_cpus = config_.worker_cpus;
     const size_t main_taken = main_cpus.empty() ? 1 : main_cpus.size();
     size_t idle_cpus = 0;
     if (worker_cpus.empty()) {
-        idle_cpus = allowed_cpus_ > main_taken + config_.num_threads ? allowed_cpus_ - main_taken - config_.num_threads : 0;
+        const size_t taken = main_taken + config_.num_threads;
+        idle_cpus = allowed_cpus_ > taken ? allowed_cpus_ - taken : 0;
     } else {
         std::vector<int> used = worker_cpus;
         used.insert(used.end(), main_cpus.begin(), main_cpus.end());
@@ -836,8 +846,9 @@ void PPORunner::check_rollout_bottleneck(double physics_wait) {
     if (!warned_physics_bound_ && median_wait >= PHYSICS_BOUND && idle_cpus >= MIN_IDLE_CPUS) {
         warned_physics_bound_ = true;
         warn("Physics was the limit over the last " + std::to_string(WINDOW) + " updates (Phys Wait "
-             + std::to_string(wait_percent) + "%), while about " + std::to_string(idle_cpus) + " CPUs had no env worker. "
-             + "More worker threads should be faster: try num_threads = 0, or compare setups with benchmark mode.",
+             + std::to_string(wait_percent) + "%), while about " + std::to_string(idle_cpus)
+             + " CPUs had no env worker. More worker threads should be faster: try num_threads = 0, or compare setups "
+             + "with benchmark mode.",
              "Physics-bound with ~" + std::to_string(idle_cpus) + " idle CPUs");
     }
 
@@ -888,8 +899,8 @@ void PPORunner::save_checkpoint(const std::string& dir) const {
 }
 
 template <class T>
-void PPORunner::log_scalar(const std::string& tag, int64_t step, T value) {
-    logger_->add_scalar(tag, step, static_cast<float>(value));
+void PPORunner::log_scalar(const std::string& tag, T value) {
+    logger_->add_scalar(tag, global_step_, static_cast<float>(value));
     telemetry_.values[tag] = static_cast<double>(value);
 }
 
@@ -931,38 +942,35 @@ void PPORunner::write_log_window() {
     for (const auto& [name, totals] : vec_env_->get_reward_breakdown()) {
         total_raw += totals.raw;
         total_magnitude += totals.magnitude;
-        log_scalar("Reward_Components/" + name, global_step_, static_cast<float>(totals.raw / steps));
-        log_scalar("Reward_Magnitude/" + name, global_step_, static_cast<float>(totals.magnitude / steps));
+        log_scalar("Reward_Components/" + name, static_cast<float>(totals.raw / steps));
+        log_scalar("Reward_Magnitude/" + name, static_cast<float>(totals.magnitude / steps));
     }
-    log_scalar("Reward/Mean_Step", global_step_, static_cast<float>(total_raw / steps));
-    log_scalar("Reward/Mean_Abs_Step", global_step_, static_cast<float>(total_magnitude / steps));
+    log_scalar("Reward/Mean_Step", static_cast<float>(total_raw / steps));
+    log_scalar("Reward/Mean_Abs_Step", static_cast<float>(total_magnitude / steps));
 
     // Each reward's fraction of the total magnitude, which sums to 1. Skipped when no reward was received.
     if (total_magnitude > 0.0) {
         for (const auto& [name, totals] : vec_env_->get_reward_breakdown()) {
-            log_scalar("Reward_Share/" + name, global_step_, static_cast<float>(totals.magnitude / total_magnitude));
+            log_scalar("Reward_Share/" + name, static_cast<float>(totals.magnitude / total_magnitude));
         }
     }
 
-    // Custom Metrics.
     for (const auto& [name, totals] : vec_env_->get_metric_breakdown()) {
         if (totals.count == 0) continue;
-        log_scalar("Metrics/" + name, global_step_, static_cast<float>(totals.value / totals.count));
+        log_scalar("Metrics/" + name, static_cast<float>(totals.value / totals.count));
     }
 
-    log_scalar("Episode/Goals", global_step_, static_cast<float>(window.goals));
-    log_scalar("Episode/Truncations", global_step_,
-                        static_cast<float>(window.no_touch_truncations + window.time_limit_truncations));
-    log_scalar("Episode/Truncations_No_Touch", global_step_, static_cast<float>(window.no_touch_truncations));
-    log_scalar("Episode/Truncations_Time_Limit", global_step_, static_cast<float>(window.time_limit_truncations));
+    log_scalar("Episode/Goals", static_cast<float>(window.goals));
+    log_scalar("Episode/Truncations", static_cast<float>(window.no_touch_truncations + window.time_limit_truncations));
+    log_scalar("Episode/Truncations_No_Touch", static_cast<float>(window.no_touch_truncations));
+    log_scalar("Episode/Truncations_Time_Limit", static_cast<float>(window.time_limit_truncations));
 
     // PFSP totals over the window. Truncated episodes aren't counted.
     if (!opponent_slots_.empty()) {
-        log_scalar("PFSP/Pool_Size", global_step_, static_cast<float>(opponent_pool_->size()));
-        log_scalar("PFSP/Games", global_step_, static_cast<float>(window.pfsp_games));
+        log_scalar("PFSP/Pool_Size", static_cast<float>(opponent_pool_->size()));
+        log_scalar("PFSP/Games", static_cast<float>(window.pfsp_games));
         if (window.pfsp_games > 0) {
-            log_scalar("PFSP/Win_Rate", global_step_,
-                                static_cast<float>(window.pfsp_wins) / static_cast<float>(window.pfsp_games));
+            log_scalar("PFSP/Win_Rate", static_cast<float>(window.pfsp_wins) / static_cast<float>(window.pfsp_games));
         }
     }
 
@@ -970,27 +978,27 @@ void PPORunner::write_log_window() {
     const auto mean_metric = [&](const std::string& name) {
         return static_cast<float>(window.train_metrics.at(name) / updates);
     };
-    log_scalar("Performance/Total_SPS", global_step_, steps / window.update_seconds);
-    log_scalar("Performance/Rollout_SPS", global_step_, steps / window.rollout_seconds);
-    log_scalar("Performance/Rollout_Physics_Wait", global_step_, window.physics_wait_seconds / window.rollout_seconds);
+    log_scalar("Performance/Total_SPS", steps / window.update_seconds);
+    log_scalar("Performance/Rollout_SPS", steps / window.rollout_seconds);
+    log_scalar("Performance/Rollout_Physics_Wait", window.physics_wait_seconds / window.rollout_seconds);
 
     // What the envs cost to step since the last log. Touches and repredictions explain most of the step time's rise
     // as a bot learns to play the ball.
     const env::EnvCostCounts cost = vec_env_->collect_cost_counts();
     if (cost.env_steps > 0) {
         const auto env_steps = static_cast<double>(cost.env_steps);
-        log_scalar("Performance/Env_Step_Microseconds", global_step_, 1e6 * cost.step_seconds / env_steps);
-        log_scalar("Performance/Touch_Ticks_Per_Env_Step", global_step_, static_cast<double>(cost.touch_ticks) / env_steps);
-        log_scalar("Performance/Repredictions_Per_Env_Step", global_step_, static_cast<double>(cost.repredictions) / env_steps);
+        log_scalar("Performance/Env_Step_Microseconds", 1e6 * cost.step_seconds / env_steps);
+        log_scalar("Performance/Touch_Ticks_Per_Env_Step", static_cast<double>(cost.touch_ticks) / env_steps);
+        log_scalar("Performance/Repredictions_Per_Env_Step", static_cast<double>(cost.repredictions) / env_steps);
     }
-    log_scalar("Loss/Policy", global_step_, mean_metric("policy_loss"));
-    log_scalar("Loss/Value", global_step_, mean_metric("value_loss"));
-    log_scalar("Loss/Entropy", global_step_, mean_metric("entropy"));
-    log_scalar("Policy/Normalized_Entropy", global_step_, mean_metric("normalized_entropy"));
-    log_scalar("Policy/Approx_KL", global_step_, mean_metric("approx_kl"));
-    log_scalar("Policy/Clip_Fraction", global_step_, mean_metric("clip_fraction"));
-    log_scalar("Policy/LR_Scale", global_step_, mean_metric("lr_scale"));
-    log_scalar("Value/Explained_Variance", global_step_, mean_metric("explained_variance"));
+    log_scalar("Loss/Policy", mean_metric("policy_loss"));
+    log_scalar("Loss/Value", mean_metric("value_loss"));
+    log_scalar("Loss/Entropy", mean_metric("entropy"));
+    log_scalar("Policy/Normalized_Entropy", mean_metric("normalized_entropy"));
+    log_scalar("Policy/Approx_KL", mean_metric("approx_kl"));
+    log_scalar("Policy/Clip_Fraction", mean_metric("clip_fraction"));
+    log_scalar("Policy/LR_Scale", mean_metric("lr_scale"));
+    log_scalar("Value/Explained_Variance", mean_metric("explained_variance"));
     flush_log();
 
     window = {};
@@ -998,7 +1006,8 @@ void PPORunner::write_log_window() {
 
 void PPORunner::prepare_rollouts() {
     if (vec_env_->get_groups().size() < 2) {
-        throw std::invalid_argument("Training needs at least 2 envs, since the rollout is pipelined over two env groups.");
+        throw std::invalid_argument("Training needs at least 2 envs, since the rollout is pipelined over two env "
+                                    "groups.");
     }
 
     const auto reset_res = vec_env_->reset();
@@ -1007,7 +1016,6 @@ void PPORunner::prepare_rollouts() {
 }
 
 void PPORunner::run_training(int num_updates, const std::atomic<bool>& stop_flag, const std::string& checkpoint_dir) {
-
     fs::create_directories(log_dir());
     const std::string log_file = log_dir() + "/" + config_.bot_name + ".tfevents";
     logger_ = std::make_unique<util::EventFileWriter>(log_file);
@@ -1031,27 +1039,26 @@ void PPORunner::run_training(int num_updates, const std::atomic<bool>& stop_flag
         if (opponent_pool_->empty()) {
             opponent_pool_->add(global_step_, actor_critic_);
         }
-        next_snapshot_step_ = (global_step_ / snapshot_interval + 1) * snapshot_interval;
+        next_snapshot_step_ = next_multiple(global_step_, snapshot_interval);
     }
 
-    // Periodic checkpoints land on multiples of the interval, so they stay on schedule across resumes.
     const int64_t checkpoint_interval = config_.steps_per_checkpoint;
     if (checkpoint_interval > 0) {
-        next_checkpoint_step_ = (global_step_ / checkpoint_interval + 1) * checkpoint_interval;
+        next_checkpoint_step_ = next_multiple(global_step_, checkpoint_interval);
     }
 
-    // Evaluations land on multiples of the interval, like checkpoints. A run without anchors gets its first one now.
+    // A run without anchors gets its first one now.
     const int64_t steps_per_eval = config_.eval_cfg.steps_per_eval;
     if (gauntlet_) {
         if (gauntlet_->empty()) {
             run_evaluation();
         }
-        next_eval_step_ = (global_step_ / steps_per_eval + 1) * steps_per_eval;
+        next_eval_step_ = next_multiple(global_step_, steps_per_eval);
     }
 
-    // TensorBoard logs land on multiples of the interval like checkpoints. 0 logs every update.
+    // 0 logs every update.
     const int64_t log_interval = config_.steps_per_log > 0 ? config_.steps_per_log : total_steps_per_update_;
-    next_log_step_ = (global_step_ / log_interval + 1) * log_interval;
+    next_log_step_ = next_multiple(global_step_, log_interval);
 
     for (int update = 1; update <= num_updates; ++update) {
         current_update_ = update;
@@ -1069,13 +1076,13 @@ void PPORunner::run_training(int num_updates, const std::atomic<bool>& stop_flag
             break;
         }
 
-        const auto t_start = std::chrono::high_resolution_clock::now();
-        const auto rollout_start = std::chrono::high_resolution_clock::now();
+        const auto update_start = Clock::now();
 
         // This update's opponents: past versions sampled from the pool, or a copy of the current learner
         // until the PFSP start steps.
         std::vector<size_t> opponent_picks;
-        std::vector<int64_t> opponent_versions; // Kept for the console, since a snapshot added later invalidates the picks.
+        // Kept for the console, since a snapshot added later in the update invalidates the picks.
+        std::vector<int64_t> opponent_versions;
         if (opponent_pool_ && global_step_ >= config_.pfsp_cfg.start_steps) {
             opponent_picks = opponent_pool_->sample(opponent_slots_.size());
             for (const size_t pick : opponent_picks) {
@@ -1092,7 +1099,6 @@ void PPORunner::run_training(int num_updates, const std::atomic<bool>& stop_flag
 
         const double physics_wait_seconds = collect_rollout();
 
-        // Successful rollout, increment global steps.
         global_step_ += total_steps_per_update_;
 
         // Episode counts are collected every update for the console, and summed into the log window.
@@ -1116,26 +1122,23 @@ void PPORunner::run_training(int num_updates, const std::atomic<bool>& stop_flag
         log_window_.pfsp_wins += pfsp_wins;
         log_window_.pfsp_games += pfsp_games;
 
-        const auto rollout_end = std::chrono::high_resolution_clock::now();
-
-        // GAE & Optimize.
-        const auto gae_start = std::chrono::high_resolution_clock::now();
+        const auto rollout_end = Clock::now();
         compute_advantages();
-        const auto gae_end = std::chrono::high_resolution_clock::now();
+        const auto gae_end = Clock::now();
         trainer_->set_lr_scale(config_.ppo_cfg.lr_schedule.scale_at(global_step_));
         const auto metrics = trainer_->train_step(*buffer_);
 
         // Snapshot the freshly trained learner into the pool. Invalidates `opponent_picks`.
         if (opponent_pool_ && global_step_ >= next_snapshot_step_) {
             opponent_pool_->add(global_step_, actor_critic_);
-            next_snapshot_step_ = (global_step_ / snapshot_interval + 1) * snapshot_interval;
+            next_snapshot_step_ = next_multiple(global_step_, snapshot_interval);
         }
 
-        const auto t_end = std::chrono::high_resolution_clock::now();
-        
-        const std::chrono::duration<double> update_time = t_end - t_start;
-        const std::chrono::duration<double> rollout_time = rollout_end - rollout_start;
-        const std::chrono::duration<double> gae_time = gae_end - gae_start;
+        const auto update_end = Clock::now();
+
+        const std::chrono::duration<double> update_time = update_end - update_start;
+        const std::chrono::duration<double> rollout_time = rollout_end - update_start;
+        const std::chrono::duration<double> gae_time = gae_end - rollout_end;
         const double train_time = update_time.count() - rollout_time.count() - gae_time.count();
 
         const double total_sps = total_steps_per_update_ / update_time.count();
@@ -1153,10 +1156,10 @@ void PPORunner::run_training(int num_updates, const std::atomic<bool>& stop_flag
         if (global_step_ >= next_log_step_) {
             write_log_window();
             check_stop_condition();
-            next_log_step_ = (global_step_ / log_interval + 1) * log_interval;
+            next_log_step_ = next_multiple(global_step_, log_interval);
         }
 
-        std::cout << "Update: " << update 
+        std::cout << "Update: " << update
                   << "\nLifetime Steps: " << global_step_
                   << "\n | Total SPS:   " << static_cast<int64_t>(total_sps)
                   << "\n |  | Rollout:  " << static_cast<int64_t>(rollout_sps)
@@ -1172,8 +1175,8 @@ void PPORunner::run_training(int num_updates, const std::atomic<bool>& stop_flag
                   << "\n | Approx KL:   " << metrics.at("approx_kl")
                   << "\n | Clip Frac:   " << metrics.at("clip_fraction")
                   << "\n | Expl Var:    " << metrics.at("explained_variance")
-                  << "\n | Episodes:    " << episodes.goals << " goals, " << episodes.no_touch_truncations << " no touch, "
-                  << episodes.time_limit_truncations << " time limit\n";
+                  << "\n | Episodes:    " << episodes.goals << " goals, " << episodes.no_touch_truncations
+                  << " no touch, " << episodes.time_limit_truncations << " time limit\n";
         if (config_.ppo_cfg.lr_schedule.shape != LrSchedule::Shape::Constant) {
             std::cout << " | LR Scale:    " << metrics.at("lr_scale") << "\n";
         }
@@ -1196,14 +1199,13 @@ void PPORunner::run_training(int num_updates, const std::atomic<bool>& stop_flag
         if (gauntlet_ && global_step_ >= next_eval_step_) {
             run_evaluation();
             check_stop_condition();
-            next_eval_step_ = (global_step_ / steps_per_eval + 1) * steps_per_eval;
+            next_eval_step_ = next_multiple(global_step_, steps_per_eval);
         }
-
 
         if (checkpoint_interval > 0 && global_step_ >= next_checkpoint_step_) {
             save_checkpoint(checkpoint_dir);
             last_checkpoint_step_ = global_step_;
-            next_checkpoint_step_ = (global_step_ / checkpoint_interval + 1) * checkpoint_interval;
+            next_checkpoint_step_ = next_multiple(global_step_, checkpoint_interval);
         }
     }
 
@@ -1222,7 +1224,7 @@ void PPORunner::run_training(int num_updates, const std::atomic<bool>& stop_flag
 }
 
 void PPORunner::run_render(const std::atomic<bool>& stop_flag) {
-    auto reset_res = vec_env_->reset();
+    const auto reset_res = vec_env_->reset();
     torch::Tensor current_obs = reset_res.observations;
     torch::Tensor current_masks = reset_res.action_masks;
 
@@ -1244,9 +1246,9 @@ void PPORunner::run_render(const std::atomic<bool>& stop_flag) {
             : actor_critic_->sample_action(step_obs_gpu_, step_masks_gpu_);
 
         actions_cpu_.copy_(actions_gpu, false);
-        
-        // VecEnv blocks to maintain regular time scale.
-        auto step_res = vec_env_->step(actions_cpu_.data_ptr<int>()); 
+
+        // In render, `step` waits so the viewer plays at game speed.
+        const auto step_res = vec_env_->step(actions_cpu_.data_ptr<int>());
 
         current_obs = step_res.observations;
         current_masks = step_res.action_masks;
@@ -1256,14 +1258,17 @@ void PPORunner::run_render(const std::atomic<bool>& stop_flag) {
 void PPORunner::run_ladder_calibration(const std::string& checkpoint_dir) {
     const EvalConfig& eval = config_.eval_cfg;
     if (eval.nexto_calibration_bank_size == 0 || eval.nexto_calibration_rungs_above == 0) {
-        throw std::invalid_argument("eval_cfg.nexto_calibration_bank_size and nexto_calibration_rungs_above must be positive.");
+        throw std::invalid_argument("eval_cfg.nexto_calibration_bank_size and nexto_calibration_rungs_above must be "
+                                    "positive.");
     }
 
     // The shipped ladder is for the default settings. A ladder for others goes where evaluation looks for one, so the
     // shipped file isn't overwritten, unless `nexto_ladder_path` was set to a file of the user's own.
     const EvalConfig defaults;
-    const bool default_settings = eval.nexto_model_path == defaults.nexto_model_path && eval.pos_jitter == defaults.pos_jitter
-                                  && eval.yaw_jitter == defaults.yaw_jitter && eval.game_cap_seconds == defaults.game_cap_seconds;
+    const bool default_settings = eval.nexto_model_path == defaults.nexto_model_path &&
+                                  eval.pos_jitter == defaults.pos_jitter &&
+                                  eval.yaw_jitter == defaults.yaw_jitter &&
+                                  eval.game_cap_seconds == defaults.game_cap_seconds;
     const fs::path out = (default_settings || eval.nexto_ladder_path != defaults.nexto_ladder_path)
                              ? fs::path(eval.nexto_ladder_path)
                              : fs::path(checkpoint_dir) / NextoLadder::CALIBRATED_FILE;
@@ -1302,21 +1307,21 @@ void PPORunner::run_evaluation() {
     for (const EvalSizeResult& size : result.sizes) {
         const std::string mode = std::to_string(size.team_size) + "v" + std::to_string(size.team_size);
         const double games = size.wins + size.losses + size.draws;
-        log_scalar("Skill/" + mode + "_Elo", global_step_, size.elo);
-        log_scalar("Skill/" + mode + "_Elo_Std_Error", global_step_, size.elo_std_error);
+        log_scalar("Skill/" + mode + "_Elo", size.elo);
+        log_scalar("Skill/" + mode + "_Elo_Std_Error", size.elo_std_error);
         // Against the snapshot anchors, which a run's first evaluation with Nexto doesn't play.
         if (games > 0) {
-            log_scalar("Skill/" + mode + "_Score", global_step_, (size.wins + size.draws * 0.5f) / games);
-            log_scalar("Skill/" + mode + "_Draw_Rate", global_step_, size.draws / games);
-            log_scalar("Skill/" + mode + "_Mean_Game_Seconds", global_step_, size.mean_game_seconds);
+            log_scalar("Skill/" + mode + "_Score", (size.wins + size.draws * 0.5f) / games);
+            log_scalar("Skill/" + mode + "_Draw_Rate", size.draws / games);
+            log_scalar("Skill/" + mode + "_Mean_Game_Seconds", size.mean_game_seconds);
         }
         if (size.nexto_beta) {
-            log_scalar("Skill/" + mode + "_Nexto_Beta", global_step_, *size.nexto_beta);
-            log_scalar("Skill/" + mode + "_Nexto_Score", global_step_, size.nexto_score);
+            log_scalar("Skill/" + mode + "_Nexto_Beta", *size.nexto_beta);
+            log_scalar("Skill/" + mode + "_Nexto_Score", size.nexto_score);
         }
         if (size.nexto_gap_elo) {
-            log_scalar("Skill/" + mode + "_Nexto_Gap", global_step_, *size.nexto_gap_elo);
-            log_scalar("Skill/" + mode + "_Nexto_Gap_Std_Error", global_step_, size.nexto_gap_std_error);
+            log_scalar("Skill/" + mode + "_Nexto_Gap", *size.nexto_gap_elo);
+            log_scalar("Skill/" + mode + "_Nexto_Gap_Std_Error", size.nexto_gap_std_error);
         }
         std::cout << " | Eval " << mode << ":     " << std::fixed << std::setprecision(1) << size.elo << " +- "
                   << size.elo_std_error << " Elo";
@@ -1328,7 +1333,7 @@ void PPORunner::run_evaluation() {
         }
         std::cout << std::defaultfloat << "\n";
     }
-    log_scalar("Skill/Active_Anchors", global_step_, static_cast<float>(result.anchors_played.size()));
+    log_scalar("Skill/Active_Anchors", static_cast<float>(result.anchors_played.size()));
     std::cout << " | Eval Played: ";
     for (size_t i = 0; i < result.anchors_played.size(); i++) {
         std::cout << (i == 0 ? "" : ", ") << result.anchors_played[i];
@@ -1339,12 +1344,11 @@ void PPORunner::run_evaluation() {
         for (size_t i = 0; i < result.nexto_played.size(); i++) {
             const EvalNextoResult& n = result.nexto_played[i];
             std::cout << (i == 0 ? "" : ", ") << n.team_size << "v" << n.team_size << " beta " << std::setprecision(6)
-                      << n.beta << " (W "
-                      << n.wins << " L " << n.losses << " D " << n.draws << ")";
+                      << n.beta << " (W " << n.wins << " L " << n.losses << " D " << n.draws << ")";
         }
         std::cout << "\n";
     }
-    log_scalar("Performance/Eval_Time", global_step_, static_cast<float>(result.seconds));
+    log_scalar("Performance/Eval_Time", static_cast<float>(result.seconds));
     flush_log();
     std::cout << " | Eval Time:   " << std::fixed << std::setprecision(2) << result.seconds << "s"
               << (result.promoted ? ", the learner is now an anchor" : "") << std::defaultfloat << "\n";
@@ -1373,7 +1377,7 @@ void PPORunner::run(int num_updates, const std::atomic<bool>& stop_flag, const s
     if (config_.render) {
         run_render(stop_flag);
     } else if (config_.train_until_steps > 0 && global_step_ >= config_.train_until_steps) {
-        // Nothing to train, and nothing to save: the checkpoint just loaded is already the newest.
+        // Nothing to train, and nothing to save, since the checkpoint just loaded is already the newest.
         std::cout << "The latest checkpoint is already at train_until_steps (" << config_.train_until_steps
                   << "). Nothing to train.\n";
     } else {
