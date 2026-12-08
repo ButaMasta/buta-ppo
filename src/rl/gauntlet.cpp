@@ -10,7 +10,6 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
-#include <numbers>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -24,7 +23,6 @@ namespace buta_ppo::rl {
 namespace {
 constexpr const char* ANCHOR_PREFIX = "snapshot_";
 constexpr const char* ANCHOR_EXT = ".pt";
-constexpr double ELO_PER_RATING = 400.0 / std::numbers::ln10;
 
 struct Tally {
     int wins = 0;

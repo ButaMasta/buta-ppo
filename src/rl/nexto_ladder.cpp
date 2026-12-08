@@ -14,7 +14,6 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
-#include <numbers>
 #include <sstream>
 #include <stdexcept>
 
@@ -23,7 +22,6 @@ namespace fs = std::filesystem;
 namespace buta_ppo::rl {
 
 namespace {
-constexpr double ELO_PER_RATING = 400.0 / std::numbers::ln10;
 // Bumped whenever the eval kickoff setter changes what it sets up, which changes every rating.
 constexpr const char* SETTER_VERSION = "eval_kickoff_v1";
 

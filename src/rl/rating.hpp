@@ -1,6 +1,7 @@
 // buta-ppo/src/rl/rating.hpp
 #pragma once
 
+#include <numbers>
 #include <vector>
 
 namespace buta_ppo::rl {
@@ -13,8 +14,10 @@ struct AnchorResult {
     int draws = 0;
 };
 
-// In Bradley-Terry units, where a rating difference d wins with probability sigmoid(d). Multiply by 400 / ln 10 for
-// Elo. `std_error` is 1 / sqrt(information) at the fitted rating.
+inline constexpr double ELO_PER_RATING = 400.0 / std::numbers::ln10;
+
+// In Bradley-Terry units, where a rating difference d wins with probability sigmoid(d). Multiply by `ELO_PER_RATING`
+// for Elo. `std_error` is 1 / sqrt(information) at the fitted rating.
 struct RatingFit {
     double rating = 0.0;
     double std_error = 0.0;
