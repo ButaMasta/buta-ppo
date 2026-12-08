@@ -10,6 +10,7 @@
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <utility>
 
@@ -52,8 +53,11 @@ void OpponentPool::open(const fs::path& dir, int64_t max_steps) {
                   << "Moved it to " << stale->string() << " and started a fresh pool.\n";
     }
 
-    // Win records by snapshot steps.
-    std::unordered_map<int64_t, std::pair<double, double>> records;
+    struct Record {
+        double wins = 0.0;
+        double games = 0.0;
+    };
+    std::unordered_map<int64_t, Record> records; // By snapshot steps.
     if (std::ifstream in(dir_ / STATE_FILE); in) {
         int64_t steps = 0;
         double wins = 0.0;
@@ -86,8 +90,8 @@ void OpponentPool::open(const fs::path& dir, int64_t max_steps) {
 
         Snapshot snapshot = make_snapshot(*steps, staging);
         if (const auto it = records.find(*steps); it != records.end()) {
-            snapshot.wins = it->second.first;
-            snapshot.games = it->second.second;
+            snapshot.wins = it->second.wins;
+            snapshot.games = it->second.games;
         }
         snapshots_.push_back(std::move(snapshot));
     }
@@ -126,7 +130,8 @@ OpponentPool::Snapshot OpponentPool::make_snapshot(int64_t steps, const ActorCri
             snapshot.params.emplace_back();
             continue;
         }
-        snapshot.params.push_back(torch::empty(info.tensor.sizes(), pinned_opts.dtype(info.tensor.dtype())).copy_(info.tensor));
+        snapshot.params.push_back(
+            torch::empty(info.tensor.sizes(), pinned_opts.dtype(info.tensor.dtype())).copy_(info.tensor));
     }
     return snapshot;
 }
