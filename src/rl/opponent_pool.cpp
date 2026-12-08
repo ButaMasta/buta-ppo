@@ -3,11 +3,11 @@
 #include "util/file_utils.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -25,14 +25,11 @@ fs::path snapshot_path(const fs::path& dir, int64_t steps) {
     return dir / (std::to_string(steps) + SNAPSHOT_EXT);
 }
 
-// Parses a `<steps>.pt` snapshot file name. Anything else, like an interrupted `<steps>.pt.tmp` save, is rejected.
-bool parse_snapshot_name(const fs::path& path, int64_t& steps) {
-    if (path.extension() != SNAPSHOT_EXT) return false;
-    const std::string stem = path.stem().string();
-    const char* first = stem.data();
-    const char* last = stem.data() + stem.size();
-    const auto [ptr, ec] = std::from_chars(first, last, steps);
-    return ec == std::errc{} && ptr == last && first != last;
+// The steps in a `<steps>.pt` snapshot file name, or nullopt for anything else, like an interrupted `<steps>.pt.tmp`
+// save.
+std::optional<int64_t> snapshot_steps(const fs::path& path) {
+    if (path.extension() != SNAPSHOT_EXT) return std::nullopt;
+    return util::parse_steps(path.stem().string());
 }
 
 std::string join_sizes(const std::vector<int64_t>& sizes) {
@@ -85,11 +82,12 @@ void OpponentPool::open(const fs::path& dir, int64_t max_steps) {
     }
 
     for (const auto& entry : fs::directory_iterator(dir_)) {
-        int64_t steps = 0;
-        if (!entry.is_regular_file() || !parse_snapshot_name(entry.path(), steps)) continue;
+        if (!entry.is_regular_file()) continue;
+        const std::optional<int64_t> steps = snapshot_steps(entry.path());
+        if (!steps) continue;
 
         // A snapshot from past the resumed checkpoint belongs to a run that was rolled back.
-        if (steps > max_steps) {
+        if (*steps > max_steps) {
             util::remove_with_retry(entry.path());
             std::cout << "Deleted PFSP snapshot " << entry.path().filename().string()
                       << ", which is newer than the resumed checkpoint.\n";
@@ -104,8 +102,8 @@ void OpponentPool::open(const fs::path& dir, int64_t max_steps) {
             continue;
         }
 
-        Snapshot snapshot = make_snapshot(steps, staging);
-        if (const auto it = records.find(steps); it != records.end()) {
+        Snapshot snapshot = make_snapshot(*steps, staging);
+        if (const auto it = records.find(*steps); it != records.end()) {
             snapshot.wins = it->second.first;
             snapshot.games = it->second.second;
         }

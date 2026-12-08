@@ -4,13 +4,17 @@
 #include "platform/file.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 
 namespace buta_ppo::util {
@@ -79,6 +83,16 @@ inline void write_text_file(const std::filesystem::path& path, const std::string
         if (!out) throw std::runtime_error("Failed to write " + tmp.string());
     }
     rename_with_retry(tmp, path);
+}
+
+// Parses `text` as a whole step count, as in a run file's name. Anything else, like the `.tmp` of an interrupted
+// save, gives nullopt.
+inline std::optional<int64_t> parse_steps(std::string_view text) {
+    int64_t steps = 0;
+    const char* last = text.data() + text.size();
+    const auto [ptr, ec] = std::from_chars(text.data(), last, steps);
+    if (ec != std::errc{} || ptr != last) return std::nullopt;
+    return steps;
 }
 
 // Makes `dir` exist with `meta` as its meta.txt. A directory saved with other settings is first moved aside,

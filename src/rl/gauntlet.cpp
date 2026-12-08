@@ -5,15 +5,16 @@
 #include "util/game_constants.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <numbers>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace fs = std::filesystem;
@@ -64,15 +65,12 @@ size_t index_of(const std::vector<size_t>& values, size_t value) {
     return static_cast<size_t>(std::find(values.begin(), values.end(), value) - values.begin());
 }
 
-// Parses a `snapshot_<steps>.pt` file name. Anything else, like an interrupted `.pt.tmp` save, is rejected.
-bool parse_anchor_name(const fs::path& path, int64_t& steps) {
-    if (path.extension() != ANCHOR_EXT) return false;
+// The steps in a `snapshot_<steps>.pt` file name, or nullopt for anything else, like an interrupted `.pt.tmp` save.
+std::optional<int64_t> anchor_steps(const fs::path& path) {
+    if (path.extension() != ANCHOR_EXT) return std::nullopt;
     const std::string stem = path.stem().string();
-    if (!stem.starts_with(ANCHOR_PREFIX)) return false;
-    const char* first = stem.data() + std::strlen(ANCHOR_PREFIX);
-    const char* last = stem.data() + stem.size();
-    const auto [ptr, ec] = std::from_chars(first, last, steps);
-    return ec == std::errc{} && ptr == last && first != last;
+    if (!stem.starts_with(ANCHOR_PREFIX)) return std::nullopt;
+    return util::parse_steps(std::string_view(stem).substr(std::strlen(ANCHOR_PREFIX)));
 }
 
 std::string join_sizes(const std::vector<int64_t>& sizes) {
@@ -271,10 +269,11 @@ void Gauntlet::open(const fs::path& dir, int64_t max_steps) {
     ledger_.open(dir_, meta_text(), max_steps);
 
     for (const auto& entry : fs::directory_iterator(dir_)) {
-        int64_t steps = 0;
-        if (!entry.is_regular_file() || !parse_anchor_name(entry.path(), steps)) continue;
+        if (!entry.is_regular_file()) continue;
+        const std::optional<int64_t> steps = anchor_steps(entry.path());
+        if (!steps) continue;
 
-        if (steps > max_steps) {
+        if (*steps > max_steps) {
             util::remove_with_retry(entry.path());
             std::cout << "Deleted Evaluation Anchor " << entry.path().filename().string()
                       << ", which is newer than the resumed checkpoint.\n";
@@ -282,7 +281,7 @@ void Gauntlet::open(const fs::path& dir, int64_t max_steps) {
         }
 
         const bool rated = std::ranges::any_of(ledger_.ratings(), [&](const EvalLedger::Rating& rating) {
-            return rating.learner_steps == steps;
+            return rating.learner_steps == *steps;
         });
         if (!rated) {
             util::remove_with_retry(entry.path());
@@ -291,7 +290,7 @@ void Gauntlet::open(const fs::path& dir, int64_t max_steps) {
             continue;
         }
 
-        anchors_.push_back(steps);
+        anchors_.push_back(*steps);
     }
 
     std::sort(anchors_.begin(), anchors_.end());

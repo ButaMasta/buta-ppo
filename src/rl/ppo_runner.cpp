@@ -15,7 +15,6 @@
 #include <c10/cuda/CUDAGuard.h>
 
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -28,6 +27,7 @@
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 namespace fs = std::filesystem;
 
@@ -74,14 +74,11 @@ std::optional<std::pair<fs::path, int64_t>> find_latest_checkpoint(const std::st
         if (delim_pos == std::string::npos || name.substr(0, delim_pos) != bot_name) continue;
 
         // The whole suffix must be the step count, so in-progress `<bot name>_<steps>.tmp` saves are skipped.
-        int64_t steps = 0;
-        const char* first = name.data() + delim_pos + 1;
-        const char* last = name.data() + name.size();
-        const auto [ptr, ec] = std::from_chars(first, last, steps);
-        if (ec != std::errc{} || ptr != last || first == last) continue;
+        const std::optional<int64_t> steps = util::parse_steps(std::string_view(name).substr(delim_pos + 1));
+        if (!steps) continue;
 
-        if (!latest || steps > latest->second) {
-            latest = {entry.path(), steps};
+        if (!latest || *steps > latest->second) {
+            latest = {entry.path(), *steps};
         }
     }
     return latest;
