@@ -92,6 +92,45 @@ std::optional<std::pair<fs::path, int64_t>> find_latest_checkpoint(const std::st
 }
 } // namespace
 
+std::vector<size_t> compute_env_counts(size_t target_total_envs, const std::vector<MatchDistribution>& distributions) {
+    if (distributions.empty()) {
+        throw std::invalid_argument("Match distributions cannot be empty.");
+    }
+
+    float weight_sum = 0.0f;
+    for (const auto& dist : distributions) {
+        if (dist.weight < 0.0f) {
+            throw std::invalid_argument("Distribution weights must be non-negative.");
+        }
+        weight_sum += dist.weight;
+    }
+
+    if (weight_sum <= 0.0f) {
+        throw std::invalid_argument("Sum of distributions must be positive.");
+    }
+
+    std::vector<size_t> counts(distributions.size(), 0);
+    size_t allocated = 0;
+    size_t max_weight_idx = 0;
+    float max_weight = -1.0f;
+
+    for (size_t i = 0; i < distributions.size(); i++) {
+        const float norm_weight = distributions[i].weight / weight_sum;
+        counts[i] = static_cast<size_t>(target_total_envs * norm_weight);
+        allocated += counts[i];
+
+        if (distributions[i].weight > max_weight) {
+            max_weight = distributions[i].weight;
+            max_weight_idx = i;
+        }
+    }
+
+    size_t remainder = target_total_envs - allocated;
+    counts[max_weight_idx] += remainder;
+
+    return counts;
+}
+
 int64_t latest_checkpoint_steps(const std::string& dir, const std::string& bot_name) {
     const auto latest = find_latest_checkpoint(dir, bot_name);
     return latest ? latest->second : 0;

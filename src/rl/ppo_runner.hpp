@@ -16,18 +16,17 @@
 #include <ATen/cuda/CUDAGraph.h>
 #include <c10/cuda/CUDAStream.h>
 
+#include <atomic>
 #include <cstddef>
-#include <stdexcept>
+#include <cstdint>
 #include <functional>
 #include <memory>
-#include <atomic>
 #include <optional>
 #include <string>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
 
-// Forward declarations.
 namespace buta_ppo::env { class VecEnv; struct BatchedStepResult; }
 namespace buta_ppo::rl  { class RolloutBuffer; class OpponentPool; }
 namespace buta_ppo::util { class EventFileWriter; }
@@ -35,30 +34,19 @@ namespace buta_ppo::util { class EventFileWriter; }
 namespace buta_ppo::rl {
 
 /**
- * @brief Formatter for match distributions.
- * 
- * Allows the user to neatly define match distibutions along 
- * with their associated weight to be represented within the envs.
+ * @brief A match layout, players per team, and its share of the envs. Envs are split between layouts in proportion
+ * to `weight` (see `compute_env_counts`).
  */
 struct MatchDistribution {
     size_t blue_players = 1;
     size_t orange_players = 1;
     float weight = 1.0f;
 
-    /**
-     * @brief Total players in this match disctribution.
-     * 
-     * @return Total players across both teams.
-     */
     [[nodiscard]] size_t total_players() const {
         return blue_players + orange_players;
     }
 
-    /**
-     * @brief Translates from this struct format to a team layout using the FFI Team enum.
-     * 
-     * @return The vector of all team member's Team enum.
-     */
+    // Blue cars first, the order the envs add them in.
     [[nodiscard]] std::vector<ffi::Team> to_team_layout() const {
         std::vector<ffi::Team> layout;
         layout.reserve(total_players());
@@ -90,27 +78,20 @@ struct TelemetryPoint {
 struct RunnerConfig;
 
 /**
- * @brief Decides from telemetry whether training should stop: a reason to stop, or nothing to carry on.
+ * @brief Decides from telemetry whether training should stop. Returns the reason to stop, or `nullopt` to carry on.
  *
  * Gets the values just logged and the config training runs with (its reward entries, `ppo_cfg.gae_gamma`).
  */
 using StopCondition = std::function<std::optional<std::string>(const TelemetryPoint&, const RunnerConfig&)>;
 
 /**
- * @brief The core config for a bot trained with this framework.
- * 
- * Contains all of the configuration values for a bot with defaults in place 
- * allowing the user to have a baseline before customizing it to their needs.
- * 
- * NOTE: `setter_distributions` MUST be set by the user.
- * NOTE: `num_minibatches` is HIGHLY hardware and network layer setup dependent. Experiment 
- * on your own. Start small on steps per iteration and high on num minibatches. For me with 
- * 12gb VRAM I was able to comfortably get away with 125'000 steps per iter and 1
- * minibatch. I honestly dont know what happens if you exceed available VRAM but it should
- * crash immediately and just be the program... probably.  
+ * @brief Everything a training run is configured with, set in `main.cpp`. The defaults are a starting point, not
+ * tuned values. `setter_distributions` has no default and must be set.
  */
 struct RunnerConfig {
+    // Names the checkpoints (`<bot_name>_<steps>/`), the PFSP pool and eval directories, and the event file.
     std::string bot_name = "default";
+    // Instead of training, plays one env in the RocketSim visualizer (docs/visualizer.md).
     bool render = false;
 
     // Render only: external bots (see `src/external/bots.hpp`) that drive a whole team instead of the policy, e.g.
@@ -132,17 +113,19 @@ struct RunnerConfig {
     bool benchmark = false;
 
     // Instead of training, calibrates the Nexto ladder precisely (`eval_cfg.nexto_calibration_bank_size` and
-    // `nexto_calibration_rungs_above`; about 20 minutes with the defaults). With the default kickoff jitter and game cap
-    // it regenerates the shipped ladder, only needed after changing Nexto's model, the ladder's rungs or the eval
-    // kickoff setter. With other values, which get a quick, rougher ladder at startup by themselves, it writes a precise
-    // one to `<checkpoint dir>/nexto_ladder.txt`, where evaluation looks for it. A changed `eval_cfg.nexto_ladder_path`
-    // is written instead. A new ladder restarts the Elo curve, so calibrate before training with the new settings.
+    // `nexto_calibration_rungs_above`; about 15 minutes with the defaults). With the default kickoff jitter and game
+    // cap it regenerates the shipped ladder, only needed after changing Nexto's model, the ladder's rungs or the eval
+    // kickoff setter. With other values, which get a quick, rougher ladder at startup by themselves, it writes a
+    // precise one to `<checkpoint dir>/nexto_ladder.txt`, where evaluation looks for it. A changed
+    // `eval_cfg.nexto_ladder_path` is written instead. A new ladder restarts the Elo curve, so calibrate before
+    // training with the new settings.
     bool calibrate_nexto_ladder = false;
 
     std::vector<MatchDistribution> match_distributions = {
         {1, 1, 1.0f}
     };
 
+    // The state setters episodes start from, with their weights. Required.
     std::vector<state::StateSetterDistribution> setter_distributions;
 
     // Besides a goal, an episode ends when no car has touched the ball for this long, or when it has lasted this
@@ -153,9 +136,9 @@ struct RunnerConfig {
     std::vector<reward::RewardEntry> reward_entries;
     std::vector<metric::MetricEntry> metric_entries = {};
     // Share of each match layout's envs that compute the metric entries, in (0, 1], spread evenly over its self-play
-    // envs and over its PFSP envs; an entry's `MetricOptions::env_share` overrides it. 
-    // Metrics cost time every tick, so a share cuts their cost about as much;
-    // their curves then come from fewer agent ticks. 1 computes them in every env.
+    // envs and its PFSP envs. An entry's `MetricOptions::env_share` overrides it. Metrics cost time every tick, so a
+    // share cuts their cost about as much, and their curves then come from fewer agent ticks. 1 computes them in every
+    // env.
     float metric_env_share = 1.0f;
 
     // Total envs. 0 picks the env count whose steps per agent come closest to target_steps_per_agent.
@@ -173,10 +156,18 @@ struct RunnerConfig {
     std::vector<int> main_thread_cpus = {}; // The thread running inference and the step bookkeeping.
     std::vector<int> worker_cpus = {};      // The env worker threads, which share these CPUs.
 
+    // The obs has slots for this many players per team, so a model plays any layout up to it. Stored in the model:
+    // resuming with another value throws.
     size_t max_players_per_team = 3;
+    // Physics ticks per action, 8 for 15 actions a second. Stored in the model, so the deployed bot uses it too.
     int ticks_per_step = 8;
 
-    size_t target_steps_per_update = 50'000; // Good starting values to guage your hardware with your network size.
+    // Steps collected per update over all learner agents, rounded up to whole steps per agent.
+    size_t target_steps_per_update = 50'000;
+    // Each update's steps are split into this many minibatches, one optimizer step per minibatch and epoch. A
+    // minibatch's size sets the GPU memory training needs, which depends on the GPU and the network: too large stops
+    // with a CUDA out-of-memory error. Start with fewer steps per update and more minibatches, then work up. With
+    // 12 GB of VRAM, 125'000 steps per update in 1 minibatch fit comfortably.
     size_t num_minibatches = 4;
     // The steps each learner agent collects per update (target_steps_per_update / learner agents). Sets the env count
     // when num_envs is 0. Fewer steps per agent means more envs, which is usually faster, but each update then learns
@@ -220,75 +211,22 @@ struct RunnerConfig {
     [[nodiscard]] size_t total_envs() const;
 };
 
-/**
- * @brief Given the desired match distributions, evenly allocate environments to represent them.
- * 
- * @param target_total_envs The total envs to have.
- * @param distributions The distributions and weights to allocate envs to.
- * @return A vector containing the number of envs correlating to the match distributions.
- */
-[[nodiscard]] inline std::vector<size_t> compute_env_counts(
+// Splits `target_total_envs` between the distributions by weight. The envs lost to rounding down go to the highest
+// weight.
+[[nodiscard]] std::vector<size_t> compute_env_counts(
     size_t target_total_envs,
     const std::vector<MatchDistribution>& distributions
-) {
-    if (distributions.empty()) {
-        throw std::invalid_argument("Match distributions cannot be empty.");
-    }
+);
 
-    float weight_sum = 0.0f;
-    for (const auto& dist : distributions) {
-        if (dist.weight < 0.0f) {
-            throw std::invalid_argument("Distribution weights must be non-negative.");
-        }
-        weight_sum += dist.weight;
-    }
-
-    if (weight_sum <= 0.0f) {
-        throw std::invalid_argument("Sum of distributions must be positive.");
-    }
-
-    std::vector<size_t> counts(distributions.size(), 0);
-    size_t allocated = 0;
-    size_t max_weight_idx = 0;
-    float max_weight = -1.0f;
-
-    for (size_t i = 0; i < distributions.size(); i++) {
-        const float norm_weight = distributions[i].weight / weight_sum;
-        counts[i] = static_cast<size_t>(target_total_envs * norm_weight);
-        allocated += counts[i];
-
-        if (distributions[i].weight > max_weight) {
-            max_weight = distributions[i].weight;
-            max_weight_idx = i;
-        }
-    }
-
-    // Allocate remainder to highest weight. Not exact but it should apply to the vast majority of cases.
-    size_t remainder = target_total_envs - allocated;
-    counts[max_weight_idx] += remainder;
-
-    return counts;
-}
-
-/**
- * @brief The learner agents a total env count gets, as VecEnv lays them out. PFSP opponents aren't counted.
- *
- * @param envs The total envs.
- * @param config The config with the match distributions and PFSP settings.
- */
+// The learner agents that `envs` total envs get, as VecEnv lays them out. PFSP opponents aren't counted.
 [[nodiscard]] size_t learner_agents_for(size_t envs, const RunnerConfig& config);
 
-/**
- * @brief The lifetime steps of a bot's latest checkpoint, the one training resumes from.
- *
- * @param dir The checkpoint directory.
- * @param bot_name The bot whose `<bot name>_<steps>/` checkpoints to look for.
- * @return The steps, or 0 without a checkpoint (training starts fresh).
- */
+// The lifetime steps of the bot's latest checkpoint in `dir`, the one training resumes from, or 0 without one.
 [[nodiscard]] int64_t latest_checkpoint_steps(const std::string& dir, const std::string& bot_name);
 
 /**
- * @brief The core class that encapsulates the logic for actually running the entire training process.
+ * @brief Trains a bot from a `RunnerConfig`, or runs its render, benchmark or ladder calibration mode instead. Build
+ * one and call `run`.
  */
 class PPORunner {
 private:
@@ -302,7 +240,8 @@ private:
     std::unique_ptr<RolloutBuffer> buffer_;
 
     size_t total_agents_{0};   // Every agent's row of the batched env buffers and actions.
-    size_t learner_agents_{0}; // Agents acting with the learning policy, rows [0, learner agents). Only they are trained on.
+    // Agents acting with the learning policy, rows [0, learner agents). Only they are trained on.
+    size_t learner_agents_{0};
     size_t buffer_size_{0};
     int64_t total_steps_per_update_{0};
     size_t obs_size_{0};
@@ -315,13 +254,12 @@ private:
     torch::Tensor step_trunc_gpu_;
     torch::Tensor step_dones_gpu_;
 
-    // Staging buffers for deferred truncation critic forward pass.
+    // Truncated agents' buffer indices and last obs, for one batched critic pass after the rollout.
     std::vector<int64_t> deferred_idx_;
     std::vector<float> deferred_obs_;
 
     // PFSP opponent slots: fixed modules whose weights are overwritten in place every update, so the inference
-    // graphs that read them stay valid. Opponent obs and masks are staged on the GPU in their own buffers,
-    // indexed by opponent row minus the learner agent count.
+    // graphs that read them stay valid.
     std::vector<ActorCritic> opponent_slots_;
     // Each slot's inference runs on its own stream, so it overlaps with the learner's and the other slots'.
     std::vector<at::cuda::CUDAStream> opponent_streams_;
@@ -329,6 +267,7 @@ private:
     // Past learner versions the opponent slots are loaded from. Null when PFSP is disabled.
     std::unique_ptr<OpponentPool> opponent_pool_;
     int64_t next_snapshot_step_{0};
+    // Opponent obs and masks staged on the GPU, indexed by opponent row minus the learner agent count.
     torch::Tensor opp_obs_gpu_;
     torch::Tensor opp_masks_gpu_;
 
@@ -336,17 +275,12 @@ private:
     std::unique_ptr<Gauntlet> gauntlet_;
     int64_t next_eval_step_{0};
 
-    /**
-     * @brief Runs a gauntlet on the current learner, then logs and prints its results.
-     */
+    // Runs a gauntlet on the current learner, then logs and prints its results.
     void run_evaluation();
 
-    /**
-     * @brief One env group's slice of the rollout: its agent rows and its inference CUDA graph.
-     *
-     * The tensors are row views of the runner's full-batch buffers, so every group writes disjoint rows.
-     * Graph outputs live in the graph's memory pool and are rewritten by every replay.
-     */
+    // One env group's slice of the rollout: its agent rows and its inference CUDA graph. The tensors are row views of
+    // the runner's full-batch buffers, so every group writes disjoint rows. Graph outputs live in the graph's memory
+    // pool and are rewritten by every replay.
     struct RolloutGroup {
         int64_t learner_begin = 0;
         int64_t learner_count = 0;
@@ -426,21 +360,21 @@ private:
     // The values of the TensorBoard write in progress (a log window or an evaluation), for the stop condition.
     TelemetryPoint telemetry_;
     std::optional<std::string> stop_reason_;
-    /**
-     * @brief Logs a TensorBoard scalar and records it in `telemetry_`.
-     */
+
+    // Logs a TensorBoard scalar and records it in `telemetry_`.
     template <class T>
     void log_scalar(const std::string& tag, int64_t step, T value);
 
-    /**
-     * @brief Hands the logged scalars to the OS, warning the first time a write fails.
-     */
+    // Hands the logged scalars to the OS, warning the first time a write fails.
     void flush_log();
-    /**
-     * @brief Runs the stop condition on `telemetry_`, and on a reason to stop, keeps it, prints it and appends it to
-     * `<bot name>.stops.txt` in `log_dir()`. Training stops before its next update.
-     */
+
+    // Runs the stop condition on `telemetry_`, and on a reason to stop, keeps it, prints it and appends it to
+    // `<bot name>.stops.txt` in `log_dir()`. Training stops before its next update.
     void check_stop_condition();
+
+    // Writes the log window to TensorBoard as averages over its steps and updates, then clears it. Reads the envs'
+    // accumulated reward and metric telemetry, so it must not run while an env group is stepping.
+    void write_log_window();
 
     // Rollout bottleneck warnings, see `check_rollout_bottleneck`.
     size_t allowed_cpus_{0};                  // CPUs this process may run on, read before any thread is pinned.
@@ -458,210 +392,121 @@ private:
     std::vector<RunWarning> warnings_;
     int current_update_{0};
 
-    /**
-     * @brief Prints a warning and keeps it for the reminder line under every update and the end of run summary.
-     *
-     * @param message The full warning, printed now and again at the end of the run.
-     * @param reminder A short label for the reminder line. Warnings sharing a label show it once.
-     */
+    // Prints a warning and keeps it for the reminder line under every update and the end of run summary. `message`
+    // is the full warning, printed now and again at the end of the run. `reminder` is a short label for the reminder
+    // line; warnings sharing a label show it once.
     void warn(const std::string& message, const std::string& reminder);
 
-    /**
-     * @brief Prints the reminder line of the warnings so far under an update. Prints nothing without warnings.
-     */
+    // Prints the reminder line of the warnings so far under an update. Prints nothing without warnings.
     void print_warning_reminders() const;
 
-    /**
-     * @brief Prints every warning of the run again, at the end of training.
-     */
+    // Prints every warning of the run again, at the end of training.
     void print_warning_summary() const;
 
-    /**
-     * @brief Checks the reward entries against the match layouts. Throws on invalid entries and prints warnings
-     * for settings that likely don't do what was intended.
-     */
+    // Checks the reward entries against the match layouts. Throws on invalid entries and prints warnings for settings
+    // that likely don't do what was intended.
     void validate_rewards();
     void validate_metrics();
 
-    /**
-     * @brief Checks the CPU pinning config. Throws on CPUs this process can't run on and warns when the main
-     * thread's CPUs are shared with the workers.
-     */
+    // Checks the CPU pinning config. Throws on CPUs this process can't run on and warns when the main thread's CPUs
+    // are shared with the workers.
     void validate_cpu_pinning();
 
-    /**
-     * @brief Warns, once per run, when the rollout's bottleneck has gone on for a while with CPUs that could help.
-     *
-     * Looks at the median Phys Wait of the last updates, so it ignores the swings of a bot's play. Physics as the
-     * limit while CPUs have no worker, or the main thread as the limit while it shares every CPU with the workers,
-     * both mean the CPU setup leaves speed on the table. Configs the benchmark recommends trigger neither.
-     *
-     * @param physics_wait The share of this update's rollout the main thread spent waiting for the env workers.
-     */
+    // Warns, once per run, when the rollout's bottleneck has gone on for a while with CPUs that could help. Looks at
+    // the median Phys Wait of the last updates, so it ignores the swings of a bot's play. Physics as the limit while
+    // CPUs have no worker, or the main thread as the limit while it shares every CPU with the workers, both mean the
+    // CPU setup leaves speed on the table. Configs the benchmark recommends trigger neither. `physics_wait` is the
+    // share of this update's rollout the main thread spent waiting for the env workers.
     void check_rollout_bottleneck(double physics_wait);
 
-    /**
-     * @brief Sets up the dimensions of tensors and buffers used in the training loop.
-     * 
-     * This method will handle initializing every factor used in training corresponding 
-     * to any values set in its config.
-     */
+    // Builds the envs, network, trainer, rollout buffer, PFSP opponent slots and gauntlet, and sizes the steps per
+    // update and minibatches from them. Render gets one env.
     void setup_dimensions_and_buffers();
 
-    /**
-     * @brief Creates the per-group row views for every VecEnv env group.
-     *
-     * @param obs VecEnv's full batched obs buffer.
-     * @param masks VecEnv's full batched action mask buffer.
-     */
+    // Creates the per-group row views of VecEnv's full batched `obs` and `masks` buffers for every env group.
     void setup_rollout_groups(const torch::Tensor& obs, const torch::Tensor& masks);
 
-    /**
-     * @brief Overwrites an opponent slot's weights in place, keeping the addresses its inference graphs read.
-     *
-     * Must not run while a rollout inference graph replay is in flight.
-     *
-     * @param slot The opponent slot to load.
-     * @param params The weights in `parameters()` order of an ActorCritic with the same config. Undefined tensors
-     *               are skipped, leaving the slot's weight as is.
-     */
+    // Overwrites an opponent slot's weights in place, keeping the addresses its inference graphs read. Must not run
+    // while a rollout inference graph replay is in flight. `params` are the weights in `parameters()` order of an
+    // ActorCritic with the same config; undefined tensors are skipped, leaving the slot's weight as is.
     void load_opponent_slot(size_t slot, const std::vector<torch::Tensor>& params);
 
-    /**
-     * @brief The rollout inference work captured in a group's CUDA graph.
-     *
-     * Uploads the group's obs and masks, samples actions, and queues the actions' copy into its `actions_cpu` rows.
-     * Does the same for each opponent slot's rows of the group, sampling from that slot's policy on the slot's stream.
-     * Inside a capture, each slot becomes a parallel branch of the graph.
-     *
-     * @return The sampled actions, their log probs, and the state values.
-     */
+    // The rollout inference work captured in a group's CUDA graph. Uploads the group's obs and masks, samples actions,
+    // and queues the actions' copy into its `actions_cpu` rows. Does the same for each opponent slot's rows of the
+    // group, sampling from that slot's policy on the slot's stream. Inside a capture, each slot becomes a parallel
+    // branch of the graph. Returns the sampled actions, their log probs, and the state values.
     std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> inference_graph_logic(RolloutGroup& group);
 
-    /**
-     * @brief Samples actions for a group's current obs by replaying its inference graph, capturing it on first use.
-     *
-     * Blocks until the actions are in the group's `actions_cpu` rows. The group's graph outputs hold the results
-     * until its next call.
-     *
-     * @param group The group to infer.
-     * @param obs The group's rows of VecEnv's obs buffer. Must be the same rows on every call.
-     * @param masks The group's rows of VecEnv's action mask buffer. Must be the same rows on every call.
-     */
+    // Samples actions for a group's current obs by replaying its inference graph, capturing it on first use. Blocks
+    // until the actions are in the group's `actions_cpu` rows. The group's graph outputs hold the results until its
+    // next call. `obs` and `masks` are the group's rows of VecEnv's buffers and must be the same rows on every call.
     void infer_group(RolloutGroup& group, const torch::Tensor& obs, const torch::Tensor& masks);
 
-    /**
-     * @brief The insert work captured in a group's insert graph.
-     *
-     * Uploads the group's rewards and episode ends, writes the step's obs, masks, inference outputs and results into
-     * the buffer at the group's device step, and advances that step.
-     */
+    // The insert work captured in a group's insert graph. Uploads the group's rewards and episode ends, writes the
+    // step's obs, masks, inference outputs and results into the buffer at the group's device step, and advances that
+    // step.
     void insert_graph_logic(RolloutGroup& group);
 
-    /**
-     * @brief Stores a group's truncated agents for bootstrapping, and inserts the step into the buffer by replaying
-     * the group's insert graph, capturing it on first use. Doesn't wait for the GPU.
-     *
-     * Must run before the group's next `infer_group`, which overwrites the obs rows and graph outputs it inserts.
-     *
-     * @param group The group whose step finished.
-     * @param step The buffer step to write. Must be the group's next step, which the insert graph writes.
-     * @param step_res The group's rows of the step result. Must be the same rows on every call.
-     */
+    // Stores a group's truncated agents for bootstrapping, and inserts the step into the buffer by replaying the
+    // group's insert graph, capturing it on first use. Doesn't wait for the GPU. Must run before the group's next
+    // `infer_group`, which overwrites the obs rows and graph outputs it inserts. `step` must be the group's next
+    // buffer step, which the insert graph writes, and `step_res` the group's rows of the step result, the same rows
+    // on every call.
     void finish_group_step(RolloutGroup& group, size_t step, const env::BatchedStepResult& step_res);
 
-    /**
-     * @brief Resets the envs and sets up the rollout groups on VecEnv's batched buffers. Run once before rollouts.
-     */
+    // Resets the envs and sets up the rollout groups on VecEnv's batched buffers. Run once before rollouts.
     void prepare_rollouts();
 
-    /**
-     * @brief Collects one update's rollout into the buffer, including the deferred truncation bootstraps.
-     *
-     * Needs `prepare_rollouts` and the opponent slots loaded first.
-     *
-     * @return The seconds the main thread spent waiting for the env workers.
-     */
+    // Collects one update's rollout into the buffer, including the deferred truncation bootstraps. Needs
+    // `prepare_rollouts` and the opponent slots loaded first. Returns the seconds the main thread spent waiting for
+    // the env workers.
     double collect_rollout();
 
-    /**
-     * @brief Bootstraps the rollout's cutoff from the critic and computes the buffer's returns and advantages.
-     */
+    // Bootstraps the rollout's cutoff from the critic and computes the buffer's returns and advantages.
     void compute_advantages();
 
-    /**
-     * @brief Attempts to find and load the latest checkpoint (model and optimizer) for a given bot.
-     *
-     * Checkpoints are directories with the format: <bot name>_<total steps trained>/ containing
-     * `model.pt` and `optimizer.pt`. A missing or mismatched optimizer state falls back to a fresh optimizer.
-     *
-     * @param dir The directory to search for checkpoints.
-     * @return If a checkpoint was found then the total steps trained, otherwise 0.
-     */
+    // Loads the bot's latest checkpoint in `dir` and returns its steps, or 0 without one. Throws when the model doesn't
+    // fit this config. An optimizer state that doesn't load gives a fresh optimizer.
     int64_t load_latest_checkpoint(const std::string& dir);
 
-    /**
-     * @brief Where the event file and the stops file go: `logs/`, or `logs/<run_name>/`.
-     */
+    // Writes `model.pt` (with its `ModelConfig`) and `optimizer.pt` into `<dir>/<bot name>_<lifetime steps>/`.
+    void save_checkpoint(const std::string& dir) const;
+
+    // Where the event file and the stops file go: `logs/`, or `logs/<run_name>/`.
     [[nodiscard]] std::string log_dir() const;
-    /**
-     * @brief The config saved with every model: the network config and the obs settings from the runner config.
-     */
+
+    // The config saved with every model: the network config and the obs settings from the runner config.
     [[nodiscard]] ModelConfig model_config() const;
-    
-    /**
-     * @brief Runs bot training and handles all associated processes.
-     * 
-     * @param num_updates The number of updates to run the training for.
-     * @param stop_flag The atomic flag to indicate that the training loop should stop and save.
-     * @param checkpoint_dir The directory to save a checkpoint to.
-     */
+
+    // The training loop, up to `num_updates` updates. `stop_flag` stops it after the current update. Checkpoints go
+    // to `checkpoint_dir`.
     void run_training(int num_updates, const std::atomic<bool>& stop_flag, const std::string& checkpoint_dir);
 
-    /**
-     * @brief A benchmark runner for one candidate config. Prints nothing while building and never logs.
-     */
+    // A benchmark runner for one candidate config. Prints nothing while building and never logs.
     PPORunner(const RunnerConfig& config, bool benchmark_child);
 
-    /**
-     * @brief Measures thread counts, CPU pinning and env counts, then prints the results and the recommended config.
-     *
-     * @param stop_flag Stops the benchmark early, printing what was measured so far.
-     */
+    // Measures thread counts, CPU pinning and env counts, then prints the results and the recommended config.
+    // `stop_flag` stops it early, printing what was measured so far.
     void run_benchmark(const std::atomic<bool>& stop_flag);
 
-    /**
-     * @brief Calibrates the Nexto ladder (see `RunnerConfig::calibrate_nexto_ladder`): the shipped file for the default
-     * settings, else `<checkpoint_dir>/nexto_ladder.txt`, unless `eval_cfg.nexto_ladder_path` was changed.
-     */
+    // Calibrates the Nexto ladder (see `RunnerConfig::calibrate_nexto_ladder`): the shipped file for the default
+    // settings, else `<checkpoint_dir>/nexto_ladder.txt`, unless `eval_cfg.nexto_ladder_path` was changed.
     void run_ladder_calibration(const std::string& checkpoint_dir);
 
-    /**
-     * @brief Timing of one benchmark sample.
-     */
+    // Timing of one benchmark sample.
     struct UpdateSample {
         std::vector<double> update_seconds;  // One per measured update: rollout, advantages and training.
         std::vector<double> rollout_seconds;
         std::vector<double> physics_wait;    // Fraction of each update's rollout spent waiting for the env workers.
     };
 
-    /**
-     * @brief Times training updates of this benchmark runner under one workload, the same way `run_training` runs them.
-     *
-     * The rollouts and the training between them both count: back-to-back rollouts alone run at a different speed
-     * than in training on some CPU setups.
-     *
-     * @param heavy Whether to run the heavy workload (see `RunnerConfig::benchmark`).
-     * @param warmup Updates run first and not measured.
-     * @param measured Updates measured.
-     */
+    // Times training updates of this benchmark runner under one workload, the same way `run_training` runs them. The
+    // rollouts and the training between them both count: back-to-back rollouts alone run at a different speed than in
+    // training on some CPU setups. `heavy` picks the heavy workload (see `RunnerConfig::benchmark`). `warmup` updates
+    // run first and aren't measured, then `measured` updates are.
     UpdateSample measure_updates(bool heavy, int warmup, int measured);
 
-    /**
-     * @brief Handles running a single environment as a render of the bot in RocketSim.
-     * 
-     * @param stop_flag The atomic flag to indicate that the render loop should stop.
-     */
+    // Plays one env in the RocketSim visualizer until `stop_flag` is set.
     void run_render(const std::atomic<bool>& stop_flag);
 
 public:
@@ -669,29 +514,15 @@ public:
     ~PPORunner();
 
     /**
-     * @brief Saves a checkpoint of the bot's model and optimizer state.
+     * @brief Runs what the config asks for: benchmark mode, ladder calibration, render, or training. Render and
+     * training resume from the bot's latest checkpoint in `checkpoint_dir`, and training saves there.
      *
-     * Writes `model.pt` (with its `ModelConfig`) and `optimizer.pt` into <dir>/<bot name>_<total steps trained>/.
-     *
-     * @param dir The directory to save the checkpoint to.
-     */
-    void save_checkpoint(const std::string& dir) const;
-
-    /**
-     * @brief Writes the log window to TensorBoard as averages over its steps and updates, then clears it.
-     *
-     * Reads the envs' accumulated reward and metric telemetry, so it must not run while an env group is stepping.
-     */
-    void write_log_window();
-
-    /**
-     * @brief Chooses between running render or training based on the config.
-     * 
-     * @param num_updates The number of updates to run the training for.
-     * @param stop_flag The atomic flag to indicate that the training loop should stop and save.
-     * @param checkpoint_dir The directory to save a checkpoint to.
+     * Training runs up to `num_updates` updates, stopping early at `train_until_steps` or when `stop_flag` is set, and
+     * saves a checkpoint at the end. With 0 updates it re-saves the latest checkpoint in place, which gives an older
+     * checkpoint its stored config.
      */
     void run(int num_updates, const std::atomic<bool>& stop_flag, const std::string& checkpoint_dir);
+
     /**
      * @brief Why the stop condition stopped training, if it did.
      */
