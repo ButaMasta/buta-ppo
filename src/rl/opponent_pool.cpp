@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <charconv>
-#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -20,7 +19,6 @@ namespace buta_ppo::rl {
 
 namespace {
 constexpr const char* STATE_FILE = "state.txt";
-constexpr const char* META_FILE = "meta.txt";
 constexpr const char* SNAPSHOT_EXT = ".pt";
 
 fs::path snapshot_path(const fs::path& dir, int64_t steps) {
@@ -68,21 +66,12 @@ std::string OpponentPool::meta_text() const {
 void OpponentPool::open(const fs::path& dir, int64_t max_steps) {
     dir_ = dir;
     snapshots_.clear();
-    const std::string meta = meta_text();
 
-    // A pool of a different network shape can't be loaded into the opponent slots. Keep it aside, untouched.
-    if (fs::exists(dir_)) {
-        if (util::read_text_file(dir_ / META_FILE) != meta) {
-            const auto now = std::chrono::system_clock::now().time_since_epoch();
-            const fs::path stale = dir_.string() + ".stale-" +
-                std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now).count());
-            util::rename_with_retry(dir_, stale);
-            std::cout << "PFSP pool at " << dir_.string() << " was saved with a different network shape. "
-                      << "Moved it to " << stale.string() << " and started a fresh pool.\n";
-        }
+    // A pool of a different network shape can't be loaded into the opponent slots.
+    if (const auto stale = util::open_dir_with_meta(dir_, meta_text())) {
+        std::cout << "PFSP pool at " << dir_.string() << " was saved with a different network shape. "
+                  << "Moved it to " << stale->string() << " and started a fresh pool.\n";
     }
-    fs::create_directories(dir_);
-    util::write_text_file(dir_ / META_FILE, meta);
 
     // Win records by snapshot steps.
     std::unordered_map<int64_t, std::pair<double, double>> records;

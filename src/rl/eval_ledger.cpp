@@ -2,7 +2,6 @@
 #include "eval_ledger.hpp"
 #include "util/file_utils.hpp"
 
-#include <chrono>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -14,7 +13,6 @@ namespace fs = std::filesystem;
 namespace buta_ppo::rl {
 
 namespace {
-constexpr const char* META_FILE = "meta.txt";
 constexpr const char* RESULTS_FILE = "results.txt";
 constexpr const char* RATINGS_FILE = "ratings.txt";
 } // namespace
@@ -24,20 +22,10 @@ void EvalLedger::open(const fs::path& dir, const std::string& meta, int64_t max_
     results_.clear();
     ratings_.clear();
 
-    if (fs::exists(dir_)) {
-        if (util::read_text_file(dir_ / META_FILE) != meta) {
-            const auto now = std::chrono::system_clock::now().time_since_epoch();
-            const fs::path stale = dir_.string() + ".stale-" +
-                std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now).count());
-            util::rename_with_retry(dir_, stale);
-            std::cout << "Evaluation Ledger at " << dir_.string() << " was saved with different evaluation settings. "
-                        << "Moved it to " << stale.string() << " and started a fresh ledger.\n";
-        }
+    if (const auto stale = util::open_dir_with_meta(dir_, meta)) {
+        std::cout << "Evaluation Ledger at " << dir_.string() << " was saved with different evaluation settings. "
+                  << "Moved it to " << stale->string() << " and started a fresh ledger.\n";
     }
-
-
-    fs::create_directories(dir_);
-    util::write_text_file(dir_ / META_FILE, meta);
 
     if (std::ifstream in(dir_ / RESULTS_FILE); in) {
         Result row;

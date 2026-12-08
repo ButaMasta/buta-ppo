@@ -5,9 +5,10 @@
 
 #include <algorithm>
 #include <chrono>
-#include <fstream>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -78,6 +79,22 @@ inline void write_text_file(const std::filesystem::path& path, const std::string
         if (!out) throw std::runtime_error("Failed to write " + tmp.string());
     }
     rename_with_retry(tmp, path);
+}
+
+// Makes `dir` exist with `meta` as its meta.txt. A directory saved with other settings is first moved aside,
+// untouched, to `<dir>.stale-<unix time>`, which is returned so the caller can say it started fresh.
+inline std::optional<std::filesystem::path> open_dir_with_meta(const std::filesystem::path& dir,
+                                                               const std::string& meta) {
+    std::optional<std::filesystem::path> stale;
+    if (std::filesystem::exists(dir) && read_text_file(dir / "meta.txt") != meta) {
+        const auto now = std::chrono::system_clock::now().time_since_epoch();
+        stale = dir.string() + ".stale-" +
+            std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now).count());
+        rename_with_retry(dir, *stale);
+    }
+    std::filesystem::create_directories(dir);
+    write_text_file(dir / "meta.txt", meta);
+    return stale;
 }
 
 } // namespace buta_ppo::util
